@@ -24,8 +24,8 @@ const HIDE_DELAY_MS: u32 = 400;
 const MAGNIFY_SECS: f32 = 0.12;
 const SLIDE_SECS: f32 = 0.2;
 const DRAG_THRESHOLD: f32 = 5.0;
-const LABEL_HEIGHT: f32 = 30.0;
-const MARGIN: f32 = 6.0;
+const LABEL_HEIGHT: f32 = 34.0;
+const MARGIN: f32 = 8.0;
 const REVEAL_STRIP: f32 = 2.0;
 const RANGE_SLOTS: f32 = 3.0;
 // Nearly invisible, but keeps the layered window hit testable
@@ -269,38 +269,50 @@ impl Metrics {
     }
 }
 
+// Glass look: translucent base, a soft vertical sheen and a bright rim that fades downwards
 struct Palette {
-    panel: Color,
-    border: Color,
+    base: Color,
+    sheen: [(f32, Color); 2],
+    rim: [(f32, Color); 3],
+    shadow: Color,
     separator: Color,
     dot: Color,
     label: Color,
+    label_rim: Color,
     label_text: Color,
     hit: Color,
 }
 
 impl Palette {
     fn new(dark: bool, tint: f32) -> Self {
-        let alpha = 0.35 + 0.5 * tint.clamp(0.0, 1.0);
+        let tint = tint.clamp(0.0, 1.0);
+        let white = |a| Color::rgba(1.0, 1.0, 1.0, a);
+        let hit = Color::rgba(0.0, 0.0, 0.0, HIT_ALPHA);
         if dark {
             Self {
-                panel: Color::rgba(0.16, 0.16, 0.17, alpha),
-                border: Color::rgba(1.0, 1.0, 1.0, 0.12),
-                separator: Color::rgba(1.0, 1.0, 1.0, 0.25),
-                dot: Color::rgba(1.0, 1.0, 1.0, 0.85),
-                label: Color::rgba(0.18, 0.18, 0.19, 0.92),
-                label_text: Color::rgba(1.0, 1.0, 1.0, 0.92),
-                hit: Color::rgba(0.0, 0.0, 0.0, HIT_ALPHA),
+                base: Color::rgba(0.09, 0.09, 0.11, 0.22 + 0.35 * tint),
+                sheen: [(0.0, white(0.16)), (1.0, white(0.04))],
+                rim: [(0.0, white(0.55)), (0.5, white(0.12)), (1.0, white(0.22))],
+                shadow: Color::rgba(0.0, 0.0, 0.0, 0.25),
+                separator: white(0.28),
+                dot: white(0.75),
+                label: Color::rgba(0.11, 0.11, 0.13, 0.78),
+                label_rim: white(0.22),
+                label_text: white(0.95),
+                hit,
             }
         } else {
             Self {
-                panel: Color::rgba(0.95, 0.95, 0.96, alpha),
-                border: Color::rgba(0.0, 0.0, 0.0, 0.1),
-                separator: Color::rgba(0.0, 0.0, 0.0, 0.2),
-                dot: Color::rgba(0.0, 0.0, 0.0, 0.7),
-                label: Color::rgba(0.97, 0.97, 0.97, 0.95),
-                label_text: Color::rgba(0.0, 0.0, 0.0, 0.88),
-                hit: Color::rgba(0.0, 0.0, 0.0, HIT_ALPHA),
+                base: Color::rgba(0.96, 0.96, 0.97, 0.28 + 0.35 * tint),
+                sheen: [(0.0, white(0.45)), (1.0, white(0.1))],
+                rim: [(0.0, white(0.95)), (0.5, white(0.45)), (1.0, white(0.7))],
+                shadow: Color::rgba(0.0, 0.0, 0.0, 0.12),
+                separator: Color::rgba(0.0, 0.0, 0.0, 0.18),
+                dot: Color::rgba(0.0, 0.0, 0.0, 0.6),
+                label: Color::rgba(0.98, 0.98, 0.99, 0.82),
+                label_rim: white(0.9),
+                label_text: Color::rgba(0.0, 0.0, 0.0, 0.85),
+                hit,
             }
         }
     }
@@ -710,9 +722,23 @@ impl Dock {
         if self.shown <= 0.0 {
             return;
         }
-        let radius = (self.appearance.corner_radius as f32 * 1.6).min(self.metrics.panel / 2.0);
-        canvas.fill_rounded_rect(panel, radius, palette.panel);
-        canvas.stroke_rounded_rect(panel, radius, 1.0, palette.border);
+        let radius = (self.metrics.panel * 0.36).max(self.appearance.corner_radius as f32);
+        let outer = Rect::new(
+            panel.left - 0.5,
+            panel.top - 0.5,
+            panel.right + 0.5,
+            panel.bottom + 0.5,
+        );
+        canvas.stroke_rounded_rect(outer, radius + 0.5, 1.0, palette.shadow);
+        canvas.fill_rounded_rect(panel, radius, palette.base);
+        canvas.fill_rounded_rect_gradient(panel, radius, &palette.sheen);
+        let rim = Rect::new(
+            panel.left + 0.5,
+            panel.top + 0.5,
+            panel.right - 0.5,
+            panel.bottom - 0.5,
+        );
+        canvas.stroke_rounded_rect_gradient(rim, radius - 0.5, 1.0, &palette.rim);
 
         for (index, (item, slot)) in self.items.iter().zip(&layout.slots).enumerate() {
             let dragged = self.drag.is_some_and(|d| d.index == index);
@@ -725,7 +751,7 @@ impl Dock {
             if !item.windows.is_empty() && !dragged {
                 let (cx, _) = slot.rect.center();
                 let dot = (self.metrics.inset / 2.0).max(3.0);
-                canvas.fill_circle(cx, panel.bottom - dot, 2.0, palette.dot);
+                canvas.fill_circle(cx, panel.bottom - dot, 1.75, palette.dot);
             }
         }
 
@@ -753,11 +779,13 @@ impl Dock {
         if text.is_empty() {
             return;
         }
-        let w = self.factory.text_width(&self.label_font, text) + 18.0;
+        let w = self.factory.text_width(&self.label_font, text) + 24.0;
         let (cx, _) = icon.center();
         let left = (cx - w / 2.0).clamp(2.0, (width - w - 2.0).max(2.0));
-        let rect = Rect::new(left, icon.top - 30.0, left + w, icon.top - 8.0);
-        canvas.fill_rounded_rect(rect, 6.0, palette.label);
+        let rect = Rect::new(left, icon.top - 32.0, left + w, icon.top - 8.0);
+        let radius = (rect.bottom - rect.top) / 2.0;
+        canvas.fill_rounded_rect(rect, radius, palette.label);
+        canvas.stroke_rounded_rect(rect, radius, 1.0, palette.label_rim);
         canvas.text(&self.label_font, text, rect, palette.label_text);
     }
 

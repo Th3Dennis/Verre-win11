@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### macOS 27 style
+
+- Dock drawn as a glass panel: translucent base, vertical sheen, bright rim fading downwards, rounder corners, floating 8 px above the screen edge, pill shaped app labels.
+- Menu bar is fully transparent by default with a soft text shadow, bold app name, and weekday plus date next to the time.
+- Settings app restyled after macOS System Settings: coloured sidebar entries with an accent pill for the selection, grouped rounded cards with label left and control right, toggle switches, light and dark themes.
+
 ### M4: Dock
 
 - Dock at the bottom of the primary display: Start button, pinned apps (`.exe` or `.lnk`, optional arguments, `%VAR%` expansion), then running apps that are not pinned after a separator.
