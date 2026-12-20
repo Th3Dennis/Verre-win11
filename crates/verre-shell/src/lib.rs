@@ -82,7 +82,7 @@ impl Shell {
                         .as_mut()
                         .and_then(|dock| dock.handle(event, owner))
                     {
-                        Some(dock::Action::OpenSettings) => open_settings(),
+                        Some(dock::Action::OpenSettings) => open_settings_at(Some("dock")),
                         Some(dock::Action::SavePinned(pinned)) => self.save_pinned(pinned),
                         None => {}
                     }
@@ -207,7 +207,12 @@ fn spawn_self(args: &[&str]) -> io::Result<()> {
 }
 
 fn open_settings() {
-    if let Err(e) = spawn_self(&["--settings"]) {
+    open_settings_at(None);
+}
+
+fn open_settings_at(section: Option<&str>) {
+    let args: Vec<&str> = std::iter::once("--settings").chain(section).collect();
+    if let Err(e) = spawn_self(&args) {
         log::error!("failed to open settings: {e}");
     }
 }

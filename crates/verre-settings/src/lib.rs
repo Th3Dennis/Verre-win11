@@ -40,6 +40,12 @@ impl Section {
         Self::About,
     ];
 
+    fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|s| s.label().replace(' ', "").eq_ignore_ascii_case(name))
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::General => "General",
@@ -79,12 +85,12 @@ fn open_in_explorer(target: &str) -> std::io::Result<()> {
 }
 
 impl App {
-    fn new(config_path: PathBuf, config: Config) -> Self {
+    fn new(config_path: PathBuf, config: Config, section: Section) -> Self {
         Self {
             config_modified: modified(&config_path),
             config_path,
             config,
-            section: Section::General,
+            section,
             autostart: Autostart::default(),
             notice: None,
             new_pin: String::new(),
@@ -422,7 +428,14 @@ fn load_fonts() -> Option<FontDefinitions> {
     Some(fonts)
 }
 
-pub fn run(config_path: PathBuf, config: Config) -> Result<(), SettingsError> {
+pub fn run(
+    config_path: PathBuf,
+    config: Config,
+    section: Option<&str>,
+) -> Result<(), SettingsError> {
+    let section = section
+        .and_then(Section::from_name)
+        .unwrap_or(Section::General);
     let Some(_instance) =
         verre_shell::SingleInstance::acquire(ipc::SETTINGS_MUTEX).map_err(ShellError::from)?
     else {
@@ -450,7 +463,7 @@ pub fn run(config_path: PathBuf, config: Config) -> Result<(), SettingsError> {
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_fonts(fonts);
-            Ok(Box::new(App::new(config_path, config)))
+            Ok(Box::new(App::new(config_path, config, section)))
         }),
     )
     .map_err(|e| SettingsError::Ui(e.to_string()))

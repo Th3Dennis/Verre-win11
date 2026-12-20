@@ -202,7 +202,8 @@ jobs:
           Start-Sleep -Seconds 10
           $shell.Refresh()
           $idle = $shell.TotalProcessorTime.TotalSeconds - $cpu
-          "Shell working set: {0:N1} MB" -f ($shell.WorkingSet64 / 1MB)
+          "Shell working set: {0:N1} MB, private {1:N1} MB" -f ($shell.WorkingSet64 / 1MB), ($shell.PrivateMemorySize64 / 1MB)
+          $shell.Modules | Sort-Object ModuleMemorySize -Descending | Select-Object -First 25 ModuleName, @{n='KB';e={[int]($_.ModuleMemorySize / 1KB)}} | Format-Table -AutoSize | Out-String -Width 200
           "Shell CPU time over 10 s idle: {0:N3} s" -f $idle
           if ($idle -gt 0.1) { throw "shell is not idle" }
           Stop-Process -Id $notepad.Id
@@ -269,37 +270,15 @@ jobs:
           $bitmap.Save("$PWD\settings.png")
           "Screenshot (base64 PNG):"
           [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\settings.png"))
-          Add-Type @"
-          using System;
-          using System.Runtime.InteropServices;
-          public static class Win {
-              [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
-              [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
-              [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-              [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
-              [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
-              [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
-              [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
-          }
-          "@
-          # Open the Dock section, the third sidebar entry
-          $rect = New-Object Win+RECT
-          $hwnd = [Win]::FindWindowW($null, "Verre Settings")
-          [Win]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero)
-          [Win]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
-          [Win]::SetForegroundWindow($hwnd) | Out-Null
-          Start-Sleep -Milliseconds 500
-          [Win]::GetWindowRect($hwnd, [ref]$rect) | Out-Null
-          [Win]::SetCursorPos($rect.Left + 40, $rect.Top + 102) | Out-Null
-          [Win]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
-          [Win]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
-          Start-Sleep -Seconds 2
+          $settings.Refresh()
+          "Settings working set: {0:N1} MB" -f ($settings.WorkingSet64 / 1MB)
+          Stop-Process -Id $settings.Id
+          $settings = Start-Process smoke\verre.exe -ArgumentList "--settings", "dock" -PassThru
+          Start-Sleep -Seconds 5
           [System.Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
           $bitmap.Save("$PWD\settings-dock.png")
           "Dock screenshot (base64 PNG):"
           [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\settings-dock.png"))
-          $settings.Refresh()
-          "Settings working set: {0:N1} MB" -f ($settings.WorkingSet64 / 1MB)
           Stop-Process -Id $settings.Id
       - uses: actions/upload-artifact@v4
         if: always()
