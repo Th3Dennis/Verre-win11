@@ -30,6 +30,7 @@ pub const APPBAR_CALLBACK: u32 = WM_APP + 2;
 const NETWORK_CHANGED: u32 = WM_APP + 3;
 const VOLUME_CHANGED: u32 = WM_APP + 4;
 const AUDIO_DEVICE_CHANGED: u32 = WM_APP + 5;
+const FOREGROUND_CHANGED: u32 = WM_APP + 6;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 pub const CLOCK_TIMER: usize = 1;
 
@@ -106,6 +107,7 @@ fn translate_main(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Event> {
         NETWORK_CHANGED => Some(Event::NetworkChanged),
         VOLUME_CHANGED => Some(Event::VolumeChanged),
         AUDIO_DEVICE_CHANGED => Some(Event::AudioDeviceChanged),
+        FOREGROUND_CHANGED => Some(Event::Foreground),
         WM_CLOSE => Some(Event::Ipc(Message::Quit)),
         0 => None,
         _ => {
@@ -319,6 +321,11 @@ pub fn notify_volume_changed() {
 
 pub fn notify_audio_device_changed() {
     post_to_main(AUDIO_DEVICE_CHANGED);
+}
+
+// WinEvent callbacks run inside GetMessageW, so a posted message is needed to wake the loop
+pub fn notify_foreground_changed() {
+    post_to_main(FOREGROUND_CHANGED);
 }
 
 pub fn pump() -> bool {

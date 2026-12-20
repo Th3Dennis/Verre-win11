@@ -33,7 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MB_TOPMOST, MB_YESNO, SW_SHOWNORMAL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
 };
 
-use super::window::{push_event, Event};
+use super::window::notify_foreground_changed;
 
 pub fn init_com() {
     // SAFETY: initialises COM for the UI thread once at startup.
@@ -168,7 +168,7 @@ unsafe extern "system" fn foreground_callback(
     _thread: u32,
     _time: u32,
 ) {
-    push_event(Event::Foreground);
+    notify_foreground_changed();
 }
 
 impl ForegroundHook {
