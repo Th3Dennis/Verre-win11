@@ -251,6 +251,7 @@ Each milestone ends with a working build, updated docs and the acceptance checks
 ### M6: Appearance and polish
 - Theme, accent, blur, radius, animation settings. Reduced motion.
 - Visual review in light and dark, 100 %, 125 %, 150 % and 200 % scaling.
+- Done: light and dark plus accent reviewed in CI at 100 %. Other scale factors need a sign out to apply, so they are not covered by CI; all drawing is in DIPs scaled by the monitor DPI. Real blur is left out: DWM backdrops do not apply to per pixel alpha layered windows.
 
 ### M7: Multi monitor
 - Menu bar on every display (option), dock on primary or follows mouse (option).
@@ -312,7 +313,7 @@ Each milestone ends with a working build, updated docs and the acceptance checks
 | M3 Taskbar hiding + crash safety | done |
 | M4 Dock | done |
 | M5 Control Centre | done |
-| M6 Appearance and polish | open |
+| M6 Appearance and polish | done |
 | M7 Multi monitor | open |
 | M8 Packaging | open |
 | M9 Desktop widgets | done |

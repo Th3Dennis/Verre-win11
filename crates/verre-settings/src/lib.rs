@@ -5,7 +5,7 @@ use std::{env, fs};
 
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily, IconData, RichText};
 use verre_core::autostart::{self, Autostart};
-use verre_core::config::{ClickAction, Config, PinnedApp};
+use verre_core::config::{ClickAction, Config, PinnedApp, Theme as ThemeChoice};
 use verre_core::hotkey;
 use verre_core::ipc::{self, Message};
 use verre_core::paths;
@@ -75,18 +75,6 @@ impl Section {
             Self::Widgets => rgb(0xff, 0x9f, 0x0a),
             Self::Appearance => rgb(0x1c, 0x1c, 0x1e),
             Self::About => rgb(0x34, 0xc7, 0x59),
-        }
-    }
-
-    fn milestone(self) -> Option<&'static str> {
-        match self {
-            Self::Appearance => Some("M6"),
-            Self::General
-            | Self::MenuBar
-            | Self::Dock
-            | Self::ControlCenter
-            | Self::Widgets
-            | Self::About => None,
         }
     }
 }
@@ -481,6 +469,78 @@ impl App {
         false
     }
 
+    fn appearance(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let mut changed = false;
+        let appearance = &mut self.config.appearance;
+        theme.card(ui, |ui| {
+            theme.row(ui, "Appearance", |ui| {
+                for (value, label) in [
+                    (ThemeChoice::Dark, "Dark"),
+                    (ThemeChoice::Light, "Light"),
+                    (ThemeChoice::System, "Auto"),
+                ] {
+                    changed |= ui
+                        .selectable_value(&mut appearance.theme, value, label)
+                        .changed();
+                }
+            });
+            theme.divider(ui);
+            theme.row(ui, "Accent colour", |ui| {
+                for (name, rgb) in verre_core::theme::ACCENTS.iter().rev() {
+                    let hex = verre_core::theme::to_hex(*rgb);
+                    let selected = appearance.accent.as_deref() == Some(hex.as_str());
+                    if theme
+                        .swatch(ui, Some(*rgb), selected)
+                        .on_hover_text(*name)
+                        .clicked()
+                    {
+                        appearance.accent = Some(hex);
+                        changed = true;
+                    }
+                }
+                let windows = appearance.accent.is_none();
+                if theme
+                    .swatch(ui, None, windows)
+                    .on_hover_text("Follow Windows")
+                    .clicked()
+                {
+                    appearance.accent = None;
+                    changed = true;
+                }
+            });
+        });
+        theme.group_label(ui, "Glass");
+        theme.card(ui, |ui| {
+            theme.row(ui, "Tint", |ui| {
+                let tint = ui.add(egui::Slider::new(&mut appearance.tint_opacity, 0.0..=1.0));
+                changed |= slider_done(&tint);
+            });
+            theme.divider(ui);
+            theme.row(ui, "Corner radius", |ui| {
+                let radius = ui.add(egui::Slider::new(&mut appearance.corner_radius, 0..=24));
+                changed |= slider_done(&radius);
+            });
+            theme.divider(ui);
+            theme.row(ui, "Text size", |ui| {
+                let size = ui.add(
+                    egui::Slider::new(&mut appearance.font_scale, 0.8..=1.5).fixed_decimals(2),
+                );
+                changed |= slider_done(&size);
+            });
+        });
+        theme.group_label(ui, "Motion");
+        theme.card(ui, |ui| {
+            changed |= theme.toggle_row(ui, "Reduce motion", &mut appearance.reduce_motion);
+        });
+        theme.note(
+            ui,
+            "Animations also stop when Animation effects is off in the Windows accessibility settings.",
+        );
+        if changed {
+            self.save(Message::ConfigChanged);
+        }
+    }
+
     fn widgets(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let mut changed = false;
         let mut find = false;
@@ -594,7 +654,11 @@ fn open_dir(dir: &Path) -> Result<(), String> {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.refresh_config();
-        let theme = Theme::new(verre_core::theme::is_dark(self.config.appearance.theme));
+        let appearance = &self.config.appearance;
+        let theme = Theme::new(
+            verre_core::theme::is_dark(appearance.theme),
+            verre_core::theme::accent(appearance),
+        );
         theme.apply(ui.ctx());
         egui::Panel::left("sections")
             .resizable(false)
@@ -625,18 +689,14 @@ impl eframe::App for App {
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     theme.title(ui, self.section.label());
-                    match (self.section, self.section.milestone()) {
-                        (Section::General, _) => self.general(ui, &theme),
-                        (Section::MenuBar, _) => self.menu_bar(ui, &theme),
-                        (Section::Dock, _) => self.dock(ui, &theme),
-                        (Section::ControlCenter, _) => self.control_center(ui, &theme),
-                        (Section::Widgets, _) => self.widgets(ui, &theme),
-                        (Section::About, _) => self.about(ui, &theme),
-                        (_, Some(milestone)) => theme.note(
-                            ui,
-                            &format!("These settings arrive with milestone {milestone}."),
-                        ),
-                        _ => {}
+                    match self.section {
+                        Section::General => self.general(ui, &theme),
+                        Section::MenuBar => self.menu_bar(ui, &theme),
+                        Section::Dock => self.dock(ui, &theme),
+                        Section::ControlCenter => self.control_center(ui, &theme),
+                        Section::Widgets => self.widgets(ui, &theme),
+                        Section::Appearance => self.appearance(ui, &theme),
+                        Section::About => self.about(ui, &theme),
                     }
                     if let Some(notice) = &self.notice {
                         ui.add_space(16.0);
