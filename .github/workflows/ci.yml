@@ -208,7 +208,9 @@ jobs:
           Write-Host ("Widgets: {0},{1} to {2},{3}" -f $widgets.Left, $widgets.Top, $widgets.Right, $widgets.Bottom)
           if ($widgets.Right -le $widgets.Left) { throw "widgets window missing" }
           if ($widgets.Top -lt $bar.Bottom) { throw "widgets overlap the menu bar" }
-          for ($i = 0; $i -lt 30 -and (Get-Content $log -Raw) -notmatch "weather (updated|fetch failed)"; $i++) { Start-Sleep -Milliseconds 500 }
+          # The widgets were created again by Disable and Enable, so wait for the newest instance's fetch
+          function Get-Count($pattern) { @(Select-String -Path $log -Pattern $pattern).Count }
+          for ($i = 0; $i -lt 60 -and (Get-Count "weather (updated|fetch failed)") -lt (Get-Count "widgets shown"); $i++) { Start-Sleep -Milliseconds 500 }
           $weatherLine = (Select-String -Path $log -Pattern "weather (updated|fetch failed)" | Select-Object -Last 1).Line
           if (-not $weatherLine) { throw "weather widget never finished a fetch" }
           "Weather: $weatherLine"
@@ -350,7 +352,11 @@ jobs:
           }
           (Get-Content $config -Raw) -replace '(\[widgets\]\s+enabled = )true', '${1}false' | Set-Content $config
           Measure-Shell "widgets off"
-          (Get-Content $config -Raw) -replace '(\[widgets\]\s+enabled = )false', '${1}true' | Set-Content $config
+          (Get-Content $config -Raw) -replace '(\[widgets\]\s+enabled = )false', '${1}true' -replace 'weather = true', 'weather = false' | Set-Content $config
+          Measure-Shell "calendar only"
+          (Get-Content $config -Raw) -replace 'weather = false', 'weather = true' -replace 'calendar = true', 'calendar = false' | Set-Content $config
+          Measure-Shell "weather only"
+          (Get-Content $config -Raw) -replace 'calendar = false', 'calendar = true' | Set-Content $config
           Measure-Shell "widgets on"
           Get-Content $log
           "Binary size: {0:N0} bytes" -f (Get-Item $exe).Length
