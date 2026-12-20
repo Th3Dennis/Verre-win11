@@ -167,6 +167,9 @@ jobs:
           Send-Verre "Verre.Disable"
           Assert-Enabled $false
           Assert-Taskbar $true
+          # What the top edge looks like without the menu bar, to compare against later
+          $barX = [int]($screen.Width / 2)
+          $plain = Get-Pixel $barX 14
           Send-Verre "Verre.Enable"
           Assert-Enabled $true
           Assert-Taskbar $false
@@ -178,11 +181,9 @@ jobs:
           "Menu bar: {0},{1} to {2},{3}, work area top {4}" -f $bar.Left, $bar.Top, $bar.Right, $bar.Bottom, $work.Top
           if ($bar.Bottom -le $bar.Top) { throw "menu bar window missing" }
           if ($work.Top -lt $bar.Bottom) { throw "work area does not start below the menu bar" }
-          $barX = [int]($screen.Width / 2)
-          $inside = Get-Pixel $barX ([int](($bar.Top + $bar.Bottom) / 2))
-          $below = Get-Pixel $barX ($bar.Bottom + 3)
-          "Menu bar pixel {0}, wallpaper below {1}" -f $inside, $below
-          if ((Get-ColorDistance $inside $below) -gt 16) { throw "menu bar is not see-through" }
+          $inside = Get-Pixel $barX 14
+          "Menu bar pixel {0}, same spot without the bar {1}" -f $inside, $plain
+          if ((Get-ColorDistance $inside $plain) -gt 16) { throw "menu bar is not see-through" }
           function Assert-Dock {
               $dock = [Ipc]::DockRect()
               $work = [Ipc]::WorkArea()
