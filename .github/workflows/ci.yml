@@ -273,7 +273,7 @@ jobs:
           $settings.Refresh()
           "Settings working set: {0:N1} MB" -f ($settings.WorkingSet64 / 1MB)
           Stop-Process -Id $settings.Id
-          Wait-Process -Id $settings.Id -Timeout 10
+          Wait-Process -Id $settings.Id -Timeout 10 -ErrorAction SilentlyContinue
           $settings = Start-Process smoke\verre.exe -ArgumentList "--settings", "dock" -PassThru
           Start-Sleep -Seconds 5
           [System.Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)

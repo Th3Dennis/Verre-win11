@@ -133,7 +133,23 @@ pub struct Factory {
     round: ID2D1StrokeStyle,
 }
 
+thread_local! {
+    static SHARED: std::cell::RefCell<std::rc::Weak<Factory>> = Default::default();
+}
+
 impl Factory {
+    // One factory per thread while anyone holds it, so the menu bar and dock share their caches
+    pub fn shared() -> Result<std::rc::Rc<Self>> {
+        SHARED.with_borrow_mut(|shared| {
+            if let Some(factory) = shared.upgrade() {
+                return Ok(factory);
+            }
+            let factory = std::rc::Rc::new(Self::new()?);
+            *shared = std::rc::Rc::downgrade(&factory);
+            Ok(factory)
+        })
+    }
+
     pub fn new() -> Result<Self> {
         let stroke = D2D1_STROKE_STYLE_PROPERTIES {
             startCap: D2D1_CAP_STYLE_ROUND,

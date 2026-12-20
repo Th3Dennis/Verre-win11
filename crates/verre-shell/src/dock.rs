@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::f32::consts::PI;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Instant;
 
 use verre_core::config::{Appearance, ClickAction, Config, Dock as DockConfig, PinnedApp};
@@ -322,7 +323,7 @@ struct Drag {
 
 pub struct Dock {
     window: sys::DockWindow,
-    factory: Factory,
+    factory: Rc<Factory>,
     label_font: TextFormat,
     target: Option<LayeredTarget>,
     bitmaps: HashMap<PathBuf, Option<Bitmap>>,
@@ -361,7 +362,7 @@ fn pick_font(factory: &Factory) -> &'static str {
 impl Dock {
     pub fn new(config: &Config) -> Result<Self, ShellError> {
         let window = sys::DockWindow::create(DOCK_CLASS)?;
-        let factory = Factory::new()?;
+        let factory = Factory::shared()?;
         let label_font = factory.text_format(
             pick_font(&factory),
             12.0 * config.appearance.font_scale,
