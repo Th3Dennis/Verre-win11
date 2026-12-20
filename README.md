@@ -25,7 +25,7 @@ The binary is written to `target\release\verre.exe`.
 | `verre.exe --settings` | Open the settings app |
 | `verre.exe --restore` | Restore the Windows taskbar and exit |
 
-Config lives in `%APPDATA%\Verre\config.toml` and is created with defaults on first start. A broken file is renamed to `config.toml.bak` and replaced with defaults. Start with Windows is a per user `HKCU` Run entry managed from the settings app. Logs are written to `%LOCALAPPDATA%\Verre\logs`; only errors are logged unless `general.log_level` is raised.
+Config lives in `%APPDATA%\Verre\config.toml` and is created with defaults on first start. A broken file is renamed to `config.toml.bak` and replaced with defaults. While the skin is enabled the Windows taskbar is hidden; if it ever stays hidden, run `verre.exe --restore`. Start with Windows is a per user `HKCU` Run entry managed from the settings app. Logs are written to `%LOCALAPPDATA%\Verre\logs`; only errors are logged unless `general.log_level` is raised.
 
 ## Workspace
 

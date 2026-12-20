@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### M3: Taskbar hiding and crash safety
+
+- The Windows taskbar (primary and secondary) is set to auto hide and hidden while the skin is enabled, and restored exactly when it is disabled or the shell quits.
+- The original taskbar state is saved to `%APPDATA%\Verre\taskbar.toml` before anything changes; the file only exists while the taskbar is hidden.
+- Explorer restarts (`TaskbarCreated`) hide the taskbar again.
+- A panic hook, an unhandled exception filter and `WM_ENDSESSION` restore the taskbar before the process goes away.
+- `verre.exe --restore` restores the saved state even after a hard kill.
+- On start, a leftover state file is treated as an unclean exit: the taskbar is restored first, then hidden again if the skin is on.
+
 ### M2: Menu bar
 
 - Menu bar window at the top of the primary display, registered as an AppBar so maximised windows stay below it, released again on quit.

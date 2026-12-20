@@ -20,3 +20,7 @@ pub fn config_file() -> Result<PathBuf, MissingEnv> {
 pub fn log_dir() -> Result<PathBuf, MissingEnv> {
     Ok(env_dir("LOCALAPPDATA")?.join("Verre").join("logs"))
 }
+
+pub fn taskbar_state_file() -> Result<PathBuf, MissingEnv> {
+    Ok(config_dir()?.join("taskbar.toml"))
+}

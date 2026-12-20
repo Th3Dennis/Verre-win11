@@ -1,5 +1,6 @@
 mod menubar;
 mod sys;
+mod taskbar;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -27,6 +28,7 @@ struct Shell {
     config_path: PathBuf,
     config: Config,
     bar: Option<MenuBar>,
+    taskbar: taskbar::Taskbar,
     tray: sys::Tray,
     window: sys::MessageWindow,
 }
@@ -42,6 +44,7 @@ impl Shell {
             Event::Ipc(Message::Disable) => self.set_enabled(false),
             Event::Ipc(Message::Quit) => sys::quit(),
             Event::TaskbarCreated => {
+                self.taskbar.reapply();
                 if !self.tray.show() {
                     log::error!("failed to add tray icon after taskbar restart");
                 }
@@ -87,6 +90,12 @@ impl Shell {
         log::info!("skin {}", if enabled { "enabled" } else { "disabled" });
         self.tray
             .set_tip(if enabled { "Verre" } else { "Verre (off)" });
+
+        if enabled {
+            self.taskbar.hide();
+        } else {
+            self.taskbar.show();
+        }
 
         if !(enabled && self.config.menubar.enabled) {
             if self.bar.take().is_some() {
@@ -138,11 +147,7 @@ impl Shell {
         match choice {
             Some(MENU_SETTINGS) => open_settings(),
             Some(MENU_TOGGLE) => self.set_enabled(!self.config.general.enabled),
-            Some(MENU_RESTORE) => {
-                if let Err(e) = restore() {
-                    log::error!("restore failed: {e}");
-                }
-            }
+            Some(MENU_RESTORE) => self.taskbar.show(),
             Some(MENU_QUIT) => sys::quit(),
             _ => {}
         }
@@ -165,6 +170,15 @@ pub fn run(config_path: &Path, config: Config) -> Result<(), ShellError> {
         log::info!("shell already running, exiting");
         return Ok(());
     };
+    taskbar::recover_unclean_exit();
+    sys::install_crash_handler(|| {
+        taskbar::restore();
+    });
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        sys::run_crash_handler();
+        default_hook(info);
+    }));
     sys::init_com();
     let window = sys::MessageWindow::create(ipc::MSG_WINDOW_CLASS)?;
     let icon_size = window.small_icon_size();
@@ -178,6 +192,7 @@ pub fn run(config_path: &Path, config: Config) -> Result<(), ShellError> {
         config_path: config_path.to_owned(),
         config,
         bar: None,
+        taskbar: taskbar::Taskbar::default(),
         tray,
         window,
     };
@@ -194,7 +209,7 @@ pub fn run(config_path: &Path, config: Config) -> Result<(), ShellError> {
 }
 
 pub fn restore() -> Result<(), ShellError> {
-    log::info!("restore requested, taskbar was not modified");
+    taskbar::restore();
     Ok(())
 }
 

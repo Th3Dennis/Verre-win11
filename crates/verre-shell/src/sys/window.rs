@@ -20,9 +20,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     RegisterWindowMessageW, SetForegroundWindow, SetTimer, ShowWindow, TranslateMessage, HTCLIENT,
     IDC_ARROW, MA_NOACTIVATE, MSG, PBT_POWERSETTINGCHANGE, SM_CXSMICON, SW_RESTORE,
     WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_POWERBROADCAST,
-    WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    WM_ENDSESSION, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT,
+    WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 pub const TRAY_CALLBACK: u32 = WM_APP + 1;
@@ -109,6 +109,11 @@ fn translate_main(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Event> {
         AUDIO_DEVICE_CHANGED => Some(Event::AudioDeviceChanged),
         FOREGROUND_CHANGED => Some(Event::Foreground),
         WM_CLOSE => Some(Event::Ipc(Message::Quit)),
+        // The process may be ended right after this returns, so restore synchronously
+        WM_ENDSESSION if wparam.0 != 0 => {
+            super::taskbar::run_crash_handler();
+            None
+        }
         0 => None,
         _ => {
             let registered = registered();
