@@ -92,6 +92,7 @@ impl Shell {
                         | Event::WindowsChanged
                         | Event::DisplayChanged
                         | Event::ThemeChanged
+                        | Event::Foreground
                 );
                 let for_bar = !matches!(event, Event::Dock(_) | Event::WindowsChanged);
                 if for_bar {

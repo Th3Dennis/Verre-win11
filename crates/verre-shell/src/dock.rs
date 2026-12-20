@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
 
-use verre_core::config::{Appearance, ClickAction, Config, Dock as DockConfig, PinnedApp};
+use verre_core::config::{
+    Appearance, ClickAction, Config, Dock as DockConfig, DockDisplay, PinnedApp,
+};
 use verre_core::theme;
 use verre_render::d2d::{
     Align, Bitmap, Canvas, Color, DrawError, Factory, LayeredTarget, Rect, TextFormat,
@@ -555,8 +557,18 @@ impl Dock {
         slots_changed
     }
 
+    fn target_monitor(&self) -> Monitor {
+        let monitors = sys::monitors();
+        let active = match self.config.display {
+            DockDisplay::Primary => None,
+            DockDisplay::Active => sys::foreground_monitor()
+                .or_else(|| monitors.iter().copied().find(|m| *m == self.monitor)),
+        };
+        active.unwrap_or(monitors[0])
+    }
+
     fn place(&mut self) {
-        self.monitor = sys::primary_monitor();
+        self.monitor = self.target_monitor();
         let scale = self.scale();
         let reserve = if self.config.auto_hide {
             0
@@ -899,6 +911,11 @@ impl Dock {
         match event {
             Event::WindowsChanged => self.refresh(),
             Event::DisplayChanged => self.place(),
+            Event::Foreground if self.config.display == DockDisplay::Active => {
+                if self.drag.is_none() && self.target_monitor() != self.monitor {
+                    self.place();
+                }
+            }
             Event::ThemeChanged => {
                 self.dark = theme::is_dark(self.appearance.theme);
                 self.render();

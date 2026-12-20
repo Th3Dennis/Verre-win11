@@ -63,6 +63,7 @@ impl Default for General {
 #[serde(default)]
 pub struct MenuBar {
     pub enabled: bool,
+    pub all_displays: bool,
     pub height: u32,
     pub transparent: bool,
     pub show_wifi: bool,
@@ -79,6 +80,7 @@ impl Default for MenuBar {
     fn default() -> Self {
         Self {
             enabled: true,
+            all_displays: true,
             height: 28,
             transparent: true,
             show_wifi: true,
@@ -100,6 +102,13 @@ pub enum ClickAction {
     Minimize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockDisplay {
+    Primary,
+    Active,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PinnedApp {
     pub path: PathBuf,
@@ -115,6 +124,7 @@ pub struct Dock {
     pub magnification: bool,
     pub magnification_strength: f32,
     pub auto_hide: bool,
+    pub display: DockDisplay,
     pub foreground_click: ClickAction,
     pub pinned: Vec<PinnedApp>,
 }
@@ -127,6 +137,7 @@ impl Default for Dock {
             magnification: true,
             magnification_strength: 1.5,
             auto_hide: true,
+            display: DockDisplay::Primary,
             foreground_click: ClickAction::Minimize,
             pinned: [
                 r"%WINDIR%\explorer.exe",
@@ -374,6 +385,17 @@ mod tests {
         let path = dir.join("config.toml");
         fs::write(&path, "version = 2\n[dock]\nauto_hide = false\n").unwrap();
         assert!(!Config::load_or_create(&path).unwrap().dock.auto_hide);
+    }
+
+    #[test]
+    fn multi_display_options() {
+        let config: Config =
+            toml::from_str("[menubar]\nall_displays = false\n[dock]\ndisplay = \"active\"\n")
+                .unwrap();
+        assert!(!config.menubar.all_displays);
+        assert_eq!(config.dock.display, DockDisplay::Active);
+        assert!(Config::default().menubar.all_displays);
+        assert_eq!(Config::default().dock.display, DockDisplay::Primary);
     }
 
     #[test]

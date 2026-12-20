@@ -97,6 +97,30 @@ pub fn foreground_window() -> Option<ForegroundWindow> {
     }
 }
 
+// Display of the app in front; the desktop, the taskbar and our own windows do not count
+pub fn foreground_monitor() -> Option<super::Monitor> {
+    // SAFETY: queries on a window handle that may vanish fail harmlessly.
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_invalid() {
+        return None;
+    }
+    let mut pid = 0;
+    // SAFETY: pid is a valid out pointer.
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    // SAFETY: reads the class name of a window that may vanish.
+    let class = read_wide(|buf| unsafe { GetClassNameW(hwnd, buf) });
+    let ignored = [
+        "Progman",
+        "WorkerW",
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+    ];
+    if pid == std::process::id() || ignored.contains(&class.as_str()) {
+        return None;
+    }
+    super::window_monitor(hwnd)
+}
+
 fn query_string(block: &[u8], key: &str) -> Option<String> {
     let mut ptr = std::ptr::null_mut();
     let mut len = 0u32;

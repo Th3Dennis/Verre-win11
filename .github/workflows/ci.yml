@@ -319,6 +319,21 @@ jobs:
           if ($null -ne $originalLight) { Set-ItemProperty $personalize AppsUseLightTheme $originalLight }
           $shell.Refresh()
           "Shell working set after the control centre: {0:N1} MB, private {1:N1} MB" -f ($shell.WorkingSet64 / 1MB), ($shell.PrivateMemorySize64 / 1MB)
+          "Displays: $([System.Windows.Forms.Screen]::AllScreens.Count)"
+          $plain = Get-Content $config -Raw
+          $plain -replace '(\[menubar\]\r?\nenabled = true\r?\n)all_displays = true', '${1}all_displays = false' -replace '(\[dock\][^\[]*?)display = "primary"', '${1}display = "active"' | Set-Content $config
+          if ((Get-Content $config -Raw) -notmatch 'display = "active"') { throw "could not switch the dock to the active display" }
+          Send-Verre "Verre.ConfigChanged"
+          Start-Sleep -Seconds 1
+          [Ipc]::ShowWindow($notepad.MainWindowHandle, 9) | Out-Null
+          [Ipc]::Activate($notepad.MainWindowHandle) | Out-Null
+          Start-Sleep -Seconds 1
+          Assert-Dock | Out-Null
+          if ([Ipc]::BarRect().Bottom -le 0) { throw "menu bar missing with all_displays off" }
+          $plain | Set-Content $config -NoNewline
+          Send-Verre "Verre.ConfigChanged"
+          Start-Sleep -Seconds 1
+          Assert-Dock | Out-Null
           Stop-Process -Id $notepad.Id
 
           "Restarting Explorer"

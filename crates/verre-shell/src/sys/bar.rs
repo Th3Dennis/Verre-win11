@@ -1,14 +1,16 @@
-use windows::core::Result;
-use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::core::{Result, BOOL};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HDC, HMONITOR,
+    MONITORINFO, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::{
     SHAppBarMessage, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    SetWindowPos, HWND_BOTTOM, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    GetCursorPos, SetWindowPos, HWND_BOTTOM, HWND_TOPMOST, MONITORINFOF_PRIMARY, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
 };
 
 use super::window::{create_bar_window, OwnedWindow, APPBAR_CALLBACK};
@@ -22,25 +24,75 @@ pub struct Monitor {
     pub dpi: u32,
 }
 
+impl Monitor {
+    fn from_handle(monitor: HMONITOR) -> (Self, bool) {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let (mut dpi, mut dpi_y) = (96, 96);
+        // SAFETY: info and the dpi locals are valid out pointers.
+        unsafe {
+            let _ = GetMonitorInfoW(monitor, &mut info);
+            let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
+        }
+        let rc = info.rcMonitor;
+        let monitor = Self {
+            left: rc.left,
+            top: rc.top,
+            right: rc.right,
+            bottom: rc.bottom,
+            dpi,
+        };
+        (monitor, info.dwFlags & MONITORINFOF_PRIMARY != 0)
+    }
+}
+
 pub fn primary_monitor() -> Monitor {
-    let mut info = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
+    // SAFETY: the origin always lies on the primary monitor.
+    Monitor::from_handle(unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) }).0
+}
+
+// Primary first, then the others from left to right
+pub fn monitors() -> Vec<Monitor> {
+    extern "system" fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+        // SAFETY: data is the Vec passed to EnumDisplayMonitors below.
+        let list = unsafe { &mut *(data.0 as *mut Vec<(Monitor, bool)>) };
+        list.push(Monitor::from_handle(monitor));
+        true.into()
+    }
+    let mut list: Vec<(Monitor, bool)> = Vec::new();
+    // SAFETY: the callback only runs during this call while list is alive.
+    let _ = unsafe {
+        EnumDisplayMonitors(
+            None,
+            None,
+            Some(collect),
+            LPARAM(&mut list as *mut _ as isize),
+        )
     };
-    let (mut dpi, mut dpi_y) = (96, 96);
-    // SAFETY: info and the dpi locals are valid out pointers.
-    unsafe {
-        let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
-        let _ = GetMonitorInfoW(monitor, &mut info);
-        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
+    list.sort_by_key(|(m, primary)| (!primary, m.left, m.top));
+    let mut monitors: Vec<Monitor> = list.into_iter().map(|(m, _)| m).collect();
+    if monitors.is_empty() {
+        monitors.push(primary_monitor());
     }
-    Monitor {
-        left: info.rcMonitor.left,
-        top: info.rcMonitor.top,
-        right: info.rcMonitor.right,
-        bottom: info.rcMonitor.bottom,
-        dpi,
-    }
+    monitors
+}
+
+pub fn cursor_monitor() -> Monitor {
+    let mut point = POINT::default();
+    // SAFETY: point is a valid out pointer; a failed query leaves the origin on the primary display.
+    let monitor = unsafe {
+        let _ = GetCursorPos(&mut point);
+        MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY)
+    };
+    Monitor::from_handle(monitor).0
+}
+
+pub fn window_monitor(hwnd: HWND) -> Option<Monitor> {
+    // SAFETY: MonitorFromWindow accepts any window handle and returns null when none fits.
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) };
+    (!monitor.is_invalid()).then(|| Monitor::from_handle(monitor).0)
 }
 
 // Top edge AppBar window, reserves its height so maximised windows stay below it

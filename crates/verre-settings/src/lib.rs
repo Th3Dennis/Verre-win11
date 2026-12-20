@@ -5,7 +5,7 @@ use std::{env, fs};
 
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily, IconData, RichText};
 use verre_core::autostart::{self, Autostart};
-use verre_core::config::{ClickAction, Config, PinnedApp, Theme as ThemeChoice};
+use verre_core::config::{ClickAction, Config, DockDisplay, PinnedApp, Theme as ThemeChoice};
 use verre_core::hotkey;
 use verre_core::ipc::{self, Message};
 use verre_core::paths;
@@ -248,6 +248,8 @@ impl App {
                 });
                 theme.divider(ui);
                 changed |= theme.toggle_row(ui, "Transparent background", &mut bar.transparent);
+                theme.divider(ui);
+                changed |= theme.toggle_row(ui, "Show on all displays", &mut bar.all_displays);
             });
         });
         ui.add_enabled_ui(bar.enabled, |ui| {
@@ -311,6 +313,22 @@ impl App {
                     "Automatically hide and show the dock",
                     &mut dock.auto_hide,
                 );
+                theme.divider(ui);
+                theme.row(ui, "Display", |ui| {
+                    egui::ComboBox::from_id_salt("dock_display")
+                        .selected_text(display_label(dock.display))
+                        .show_ui(ui, |ui| {
+                            for value in [DockDisplay::Primary, DockDisplay::Active] {
+                                changed |= ui
+                                    .selectable_value(
+                                        &mut dock.display,
+                                        value,
+                                        display_label(value),
+                                    )
+                                    .changed();
+                            }
+                        });
+                });
                 theme.divider(ui);
                 theme.row(ui, "Clicking the app in front", |ui| {
                     egui::ComboBox::from_id_salt("foreground_click")
@@ -643,6 +661,13 @@ fn click_label(action: ClickAction) -> &'static str {
     match action {
         ClickAction::Minimize => "Minimises it",
         ClickAction::Activate => "Switches windows",
+    }
+}
+
+fn display_label(display: DockDisplay) -> &'static str {
+    match display {
+        DockDisplay::Primary => "Main display",
+        DockDisplay::Active => "Follows the app in front",
     }
 }
 

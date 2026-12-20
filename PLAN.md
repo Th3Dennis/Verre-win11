@@ -256,6 +256,7 @@ Each milestone ends with a working build, updated docs and the acceptance checks
 ### M7: Multi monitor
 - Menu bar on every display (option), dock on primary or follows mouse (option).
 - Handle display add/remove and DPI change.
+- Done: the dock follows the display of the app in front instead of the mouse, so it stays event driven without a global mouse hook. CI runners have a single display, so CI covers the options and the single display path only.
 
 ### M8: Packaging
 - Installer, uninstaller restores taskbar and removes autostart entry. Code signing optional.
@@ -314,6 +315,6 @@ Each milestone ends with a working build, updated docs and the acceptance checks
 | M4 Dock | done |
 | M5 Control Centre | done |
 | M6 Appearance and polish | done |
-| M7 Multi monitor | open |
+| M7 Multi monitor | done |
 | M8 Packaging | open |
 | M9 Desktop widgets | done |

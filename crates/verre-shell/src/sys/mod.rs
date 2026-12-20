@@ -14,7 +14,7 @@ mod window;
 
 pub use apps::*;
 pub use audio::{Audio, Volume};
-pub use bar::{primary_monitor, BarWindow, Monitor};
+pub use bar::{cursor_monitor, monitors, primary_monitor, window_monitor, BarWindow, Monitor};
 pub use controls::*;
 pub use dock::DockWindow;
 pub use instance::SingleInstance;
