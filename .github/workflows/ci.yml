@@ -38,6 +38,7 @@ jobs:
           if (-not (Test-Path $config)) { throw "config.toml was not created" }
           (Get-Content $config -Raw) -replace 'log_level = "\w+"', 'log_level = "INFO"' -replace 'city = ""', 'city = "Zurich"' -replace 'latitude = 0\.0', 'latitude = 47.3667' -replace 'longitude = 0\.0', 'longitude = 8.55' | Set-Content $config
           $fetch = Start-Process $exe -ArgumentList "--fetch", "https://api.open-meteo.com/v1/forecast?latitude=47.3667&longitude=8.55&current=temperature_2m" -Wait -PassThru -RedirectStandardOutput "$PWD\fetch.txt" -RedirectStandardError "$PWD\fetch-err.txt"
+          "curl: $(curl.exe -sS -m 15 "https://api.open-meteo.com/v1/forecast?latitude=47.3667&longitude=8.55&current=temperature_2m" 2>&1)"
           "Fetch helper exit code $($fetch.ExitCode): $(Get-Content "$PWD\fetch.txt" -Raw) $(Get-Content "$PWD\fetch-err.txt" -Raw)"
 
           Add-Type @"

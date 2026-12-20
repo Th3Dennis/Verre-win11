@@ -4,9 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use verre_core::config::{Appearance, Config, Widgets as WidgetsConfig};
-use verre_render::d2d::{
-    Align, Canvas, Color, DrawError, Factory, LayeredTarget, Rect, TextFormat,
-};
+use verre_render::d2d::{Align, Canvas, Color, DrawError, Factory, Rect, TextFormat};
 
 use crate::sys::{self, Event, LocalTime, OwnedWindow};
 use crate::weather::{self, Sky, Weather};
@@ -106,7 +104,6 @@ pub struct Widgets {
     window: OwnedWindow,
     factory: Rc<Factory>,
     fonts: Fonts,
-    target: Option<LayeredTarget>,
     config: WidgetsConfig,
     appearance: Appearance,
     bar_height: f32,
@@ -127,7 +124,6 @@ impl Widgets {
             window,
             factory,
             fonts,
-            target: None,
             config: config.widgets.clone(),
             appearance: config.appearance.clone(),
             bar_height: 0.0,
@@ -300,26 +296,22 @@ impl Widgets {
     fn render(&mut self) {
         let kinds = self.kinds();
         if kinds.is_empty() {
-            self.target = None;
+            self.window.hide();
+            self.visible = false;
             return;
         }
         let monitor = sys::primary_monitor();
         let scale = monitor.dpi as f32 / 96.0;
         let width = kinds.len() as f32 * SIZE + (kinds.len() - 1) as f32 * GAP;
         let size = ((width * scale).ceil() as u32, (SIZE * scale).ceil() as u32);
-        if self.target.as_ref().is_some_and(|t| t.size() != size) {
-            self.target = None;
-        }
-        if self.target.is_none() {
-            match self.factory.layered(size.0, size.1, monitor.dpi as f32) {
-                Ok(target) => self.target = Some(target),
-                Err(e) => {
-                    log::error!("widget surface failed: {e}");
-                    return;
-                }
+        // Widgets redraw rarely, so the surface is dropped again right after the window took the pixels
+        let target = match self.factory.layered(size.0, size.1, monitor.dpi as f32) {
+            Ok(target) => target,
+            Err(e) => {
+                log::error!("widget surface failed: {e}");
+                return;
             }
-        }
-        let Some(target) = &self.target else { return };
+        };
         let palette = Palette::new(self.appearance.tint_opacity);
         let result = target.draw(&self.factory, |canvas| {
             let painter = Painter {
@@ -349,7 +341,9 @@ impl Widgets {
                     self.visible = true;
                 }
             }
-            Err(DrawError::Recreate) => self.target = None,
+            Err(DrawError::Recreate) => {
+                log::warn!("widget surface lost, drawn again on the next update")
+            }
             Err(DrawError::Other(e)) => log::error!("widget draw failed: {e}"),
         }
     }
