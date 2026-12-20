@@ -334,7 +334,11 @@ impl App {
         let mut edit = None;
         theme.card(ui, |ui| {
             for (i, app) in dock.pinned.iter().enumerate() {
-                theme.row(ui, &app.path.display().to_string(), |ui| {
+                let name = app.path.file_name().map_or_else(
+                    || app.path.display().to_string(),
+                    |n| n.to_string_lossy().into(),
+                );
+                theme.row(ui, &name, |ui| {
                     if ui.button("Remove").clicked() {
                         edit = Some((i, None));
                     }
