@@ -273,6 +273,8 @@ jobs:
           "Settings working set: {0:N1} MB" -f ($settings.WorkingSet64 / 1MB)
           Stop-Process -Id $settings.Id
           Wait-Process -Id $settings.Id -Timeout 10 -ErrorAction SilentlyContinue
+          # The single instance mutex can outlive the killed process for a moment
+          Start-Sleep -Seconds 2
           $settings = Start-Process smoke\verre.exe -ArgumentList "--settings", "dock" -PassThru -RedirectStandardError "$PWD\settings-err.txt"
           Start-Sleep -Seconds 5
           [System.Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
