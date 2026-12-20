@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### M8: Packaging
+
+- Inno Setup installer (`installer/verre.iss`): per user install without admin rights, Start menu entries for Verre, its settings and taskbar restore, optional start at sign in, upgrade over a running copy.
+- Uninstaller runs `verre --uninstall` first: quits the shell, restores the taskbar and removes the autostart entry, then deletes the files. Config and logs are kept.
+- New `--quit` and `--uninstall` modes.
+- CI builds the installer, installs, upgrades over a running shell and uninstalls, checking taskbar, autostart entry and files each time. Installer and portable zip are uploaded as the `verre-packages` artifact; tagged releases attach both.
+- Code signing is not set up; without a certificate SmartScreen will warn on first run.
+
 ### M7: Multi monitor
 
 - Menu bar on every display, on by default. One bar window per display reserves its own top edge; the items and clock are shared. Can be limited to the main display in settings.

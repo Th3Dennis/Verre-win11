@@ -20,8 +20,13 @@ jobs:
         run: |
           Copy-Item target\release\verre.exe verre.exe
           Compress-Archive -Path verre.exe, README.md, LICENSE -DestinationPath "verre-$env:GITHUB_REF_NAME-x86_64.zip"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc /Qp "/DAppVersion=$($env:GITHUB_REF_NAME.TrimStart('v'))" installer\verre.iss
+          if ($LASTEXITCODE -ne 0) { throw "iscc exited with $LASTEXITCODE" }
+          Copy-Item target\installer\verre-setup-*.exe "verre-setup-$env:GITHUB_REF_NAME-x86_64.exe"
       - name: Publish
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME verre.exe "verre-$env:GITHUB_REF_NAME-x86_64.zip" --title $env:GITHUB_REF_NAME --generate-notes
+        run: gh release create $env:GITHUB_REF_NAME verre.exe "verre-$env:GITHUB_REF_NAME-x86_64.zip" "verre-setup-$env:GITHUB_REF_NAME-x86_64.exe" --title $env:GITHUB_REF_NAME --generate-notes

@@ -209,7 +209,7 @@ Changes apply live via IPC. A system tray icon (owned by the shell) offers: Sett
 - GitHub Actions on `windows-latest`:
   - `ci.yml` on push and PR: fmt check, clippy, tests, release build.
   - `release.yml` on tag `v*`: build release, upload `verre.exe` and a zip as release assets.
-- Installer in M8: Inno Setup or `cargo-wix` (decide in M8). Portable zip always available.
+- Installer: Inno Setup (chosen in M8; per user, no admin, easy custom uninstall step). Portable zip always available.
 - Conventional commits (`feat:`, `fix:`, `chore:`). One PR per milestone or sub milestone. Update `CHANGELOG.md` per PR.
 
 ## 10. Milestones
@@ -260,6 +260,7 @@ Each milestone ends with a working build, updated docs and the acceptance checks
 
 ### M8: Packaging
 - Installer, uninstaller restores taskbar and removes autostart entry. Code signing optional.
+- Done with Inno Setup. Code signing left out until there is a certificate.
 
 ### M9: Desktop widgets (pulled forward, built after M5)
 - Glass tiles on the desktop below the menu bar, under every window and click through, in the macOS 27 dark widget style.
@@ -316,5 +317,5 @@ Each milestone ends with a working build, updated docs and the acceptance checks
 | M5 Control Centre | done |
 | M6 Appearance and polish | done |
 | M7 Multi monitor | done |
-| M8 Packaging | open |
+| M8 Packaging | done |
 | M9 Desktop widgets | done |
