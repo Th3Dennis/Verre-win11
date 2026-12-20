@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR};
@@ -6,7 +7,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
-    BITMAPINFOHEADER, DIB_RGB_COLORS,
+    BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ,
@@ -18,13 +19,14 @@ use windows::Win32::UI::Shell::{
     ShellLink, SIIGBF_ICONONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, GetAncestor, GetClassNameW, GetDesktopWindow, GetForegroundWindow,
-    GetWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    PostMessageW, SetForegroundWindow, ShowWindowAsync, CHILDID_SELF, EVENT_OBJECT_CLOAKED,
-    EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_UNCLOAKED,
-    GA_PARENT, GA_ROOTOWNER, GWL_EXSTYLE, GW_OWNER, OBJID_WINDOW, SW_MINIMIZE, SW_RESTORE,
-    SW_SHOWNORMAL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WS_EX_APPWINDOW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    DestroyIcon, EnumWindows, FindWindowExW, GetAncestor, GetClassNameW, GetDesktopWindow,
+    GetForegroundWindow, GetIconInfo, GetWindow, GetWindowLongW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, PrivateExtractIconsW,
+    SetForegroundWindow, ShowWindowAsync, CHILDID_SELF, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY,
+    EVENT_OBJECT_HIDE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_UNCLOAKED, GA_PARENT, GA_ROOTOWNER,
+    GWL_EXSTYLE, GW_OWNER, HICON, ICONINFO, OBJID_WINDOW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW,
 };
 
 use super::system::{key, process_path, read_wide};
@@ -270,16 +272,10 @@ fn fix_alpha(bgra: &mut [u8]) {
     }
 }
 
-pub fn icon(path: &Path, size: u32) -> Option<Icon> {
-    let size = size as i32;
-    // SAFETY: COM is initialised on this thread, the bitmap and DC are released before returning.
+// Copies a bitmap into top down BGRA and deletes it
+fn bitmap_pixels(bitmap: HBITMAP) -> Option<Icon> {
+    // SAFETY: the bitmap is owned by the caller and deleted here, the DC is released before returning.
     unsafe {
-        let item: IShellItem =
-            SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None).ok()?;
-        let factory: IShellItemImageFactory = item.cast().ok()?;
-        let bitmap = factory
-            .GetImage(SIZE { cx: size, cy: size }, SIIGBF_ICONONLY)
-            .ok()?;
         let mut info = BITMAP::default();
         GetObjectW(
             bitmap.into(),
@@ -321,6 +317,63 @@ pub fn icon(path: &Path, size: u32) -> Option<Icon> {
             height: height as u32,
         })
     }
+}
+
+// Reads the icon straight from the exe resources, which keeps the heavy shell namespace DLLs out of the process
+fn exe_icon(path: &Path, size: u32) -> Option<Icon> {
+    let mut name = [0u16; 260];
+    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if wide.len() >= name.len() {
+        return None;
+    }
+    name[..wide.len()].copy_from_slice(&wide);
+    let mut icons = [HICON::default()];
+    // SAFETY: name is null terminated, the icon and its bitmaps are released before returning.
+    unsafe {
+        let count = PrivateExtractIconsW(
+            &name,
+            0,
+            size as i32,
+            size as i32,
+            Some(&mut icons),
+            None,
+            0,
+        );
+        if count == 0 || count == u32::MAX || icons[0].is_invalid() {
+            return None;
+        }
+        let mut info = ICONINFO::default();
+        let result = GetIconInfo(icons[0], &mut info);
+        let _ = DestroyIcon(icons[0]);
+        result.ok()?;
+        if !info.hbmMask.is_invalid() {
+            let _ = DeleteObject(info.hbmMask.into());
+        }
+        bitmap_pixels(info.hbmColor)
+    }
+}
+
+fn shell_icon(path: &Path, size: u32) -> Option<Icon> {
+    let size = size as i32;
+    // SAFETY: COM is initialised on this thread, the returned bitmap is consumed by bitmap_pixels.
+    unsafe {
+        let item: IShellItem =
+            SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None).ok()?;
+        let factory: IShellItemImageFactory = item.cast().ok()?;
+        let bitmap = factory
+            .GetImage(SIZE { cx: size, cy: size }, SIIGBF_ICONONLY)
+            .ok()?;
+        bitmap_pixels(bitmap)
+    }
+}
+
+pub fn icon(path: &Path, size: u32) -> Option<Icon> {
+    let exe = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+    exe.then(|| exe_icon(path, size))
+        .flatten()
+        .or_else(|| shell_icon(path, size))
 }
 
 unsafe extern "system" fn windows_callback(
