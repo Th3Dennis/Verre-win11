@@ -1,0 +1,9 @@
+[package]
+name = "verre-settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+log.workspace = true
+verre-core.workspace = true
