@@ -163,13 +163,13 @@ jobs:
           function Assert-Dock {
               $dock = [Ipc]::DockRect()
               $work = [Ipc]::WorkArea()
-              "Dock: {0},{1} to {2},{3}, work area bottom {4}, screen bottom {5}" -f $dock.Left, $dock.Top, $dock.Right, $dock.Bottom, $work.Bottom, $screen.Bottom
+              Write-Host ("Dock: {0},{1} to {2},{3}, work area bottom {4}, screen bottom {5}" -f $dock.Left, $dock.Top, $dock.Right, $dock.Bottom, $work.Bottom, $screen.Bottom)
               if ($dock.Right -le $dock.Left) { throw "dock window missing" }
               if ($dock.Bottom -ne $screen.Bottom) { throw "dock is not at the bottom edge" }
               if ($work.Bottom -ge $screen.Bottom) { throw "work area does not end above the dock" }
               $dock
           }
-          $dock = Assert-Dock
+          Assert-Dock | Out-Null
 
           $notepad = Start-Process notepad -PassThru
           for ($i = 0; $i -lt 20 -and $notepad.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 250; $notepad.Refresh() }
@@ -182,6 +182,7 @@ jobs:
           if ((Get-Content $log -Raw) -notmatch "dock running: .*Notepad") { throw "dock did not pick up notepad" }
 
           # Notepad is the newest running app, so its icon is the last one; at rest it sits 80 px from the right edge
+          $dock = Assert-Dock
           $iconX = $dock.Right - 80
           $iconY = $dock.Bottom - 37
           [Ipc]::Click($iconX, $iconY)
