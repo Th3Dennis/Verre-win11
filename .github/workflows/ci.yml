@@ -29,10 +29,86 @@ jobs:
         shell: pwsh
         run: |
           $exe = "target\release\verre.exe"
-          foreach ($mode in @($null, "--settings", "--restore")) {
-            $p = if ($mode) { Start-Process $exe -ArgumentList $mode -Wait -PassThru } else { Start-Process $exe -Wait -PassThru }
-            if ($p.ExitCode -ne 0) { throw "verre.exe $mode exited with $($p.ExitCode)" }
+          $config = "$env:APPDATA\Verre\config.toml"
+          $log = "$env:LOCALAPPDATA\Verre\logs\verre.log"
+
+          $p = Start-Process $exe -ArgumentList "--restore" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "verre.exe --restore exited with $($p.ExitCode)" }
+          if (-not (Test-Path $config)) { throw "config.toml was not created" }
+          (Get-Content $config -Raw) -replace 'log_level = "\w+"', 'log_level = "INFO"' | Set-Content $config
+
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class Ipc {
+              [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string cls, string title);
+              [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessageW(string name);
+              [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+              public static bool Send(string name) {
+                  IntPtr hwnd = FindWindowW("VerreShellMsg", null);
+                  return hwnd != IntPtr.Zero && PostMessageW(hwnd, RegisterWindowMessageW(name), IntPtr.Zero, IntPtr.Zero);
+              }
           }
-          if (-not (Test-Path "$env:APPDATA\Verre\config.toml")) { throw "config.toml was not created" }
-          Get-Content "$env:APPDATA\Verre\config.toml"
+          "@
+          function Send-Verre($name) {
+              if (-not [Ipc]::Send($name)) { throw "could not post $name to the shell" }
+              Start-Sleep -Seconds 1
+          }
+          function Assert-Enabled($expected) {
+              $value = if ($expected) { "true" } else { "false" }
+              if ((Get-Content $config -Raw) -notmatch "\[general\]\s+enabled = $value") { throw "expected general.enabled = $value" }
+          }
+
+          $shell = Start-Process $exe -PassThru
+          Start-Sleep -Seconds 2
+          if ($shell.HasExited) { throw "shell exited early with $($shell.ExitCode)" }
+          $second = Start-Process $exe -Wait -PassThru
+          if ($second.ExitCode -ne 0) { throw "second shell instance exited with $($second.ExitCode)" }
+          if ($shell.HasExited) { throw "second instance stopped the first one" }
+
+          Send-Verre "Verre.Disable"
+          Assert-Enabled $false
+          Send-Verre "Verre.Enable"
+          Assert-Enabled $true
+          Send-Verre "Verre.ConfigChanged"
+          if ((Get-Content $log -Raw) -notmatch "config reloaded") { throw "shell did not reload the config" }
+          $shell.Refresh()
+          "Shell working set: {0:N1} MB" -f ($shell.WorkingSet64 / 1MB)
+          "Shell CPU time: {0:N3} s" -f $shell.TotalProcessorTime.TotalSeconds
+          Send-Verre "Verre.Quit"
+          if (-not $shell.WaitForExit(5000)) { throw "shell did not quit" }
+          if ($shell.ExitCode -ne 0) { throw "shell exited with $($shell.ExitCode)" }
+          Get-Content $log
           "Binary size: {0:N0} bytes" -f (Get-Item $exe).Length
+      - name: Settings window smoke test
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The runner has no GPU, so use Mesa's software OpenGL next to a copy of the binary
+          gh release download -R pal1000/mesa-dist-win -p "mesa3d-*-release-msvc.7z" -O mesa.7z
+          7z x mesa.7z -omesa x64\*.dll | Out-Null
+          New-Item -ItemType Directory smoke | Out-Null
+          Copy-Item target\release\verre.exe, mesa\x64\*.dll smoke\
+          $settings = Start-Process smoke\verre.exe -ArgumentList "--settings" -PassThru
+          Start-Sleep -Seconds 5
+          if ($settings.HasExited) { throw "settings exited early with $($settings.ExitCode)" }
+          $second = Start-Process smoke\verre.exe -ArgumentList "--settings" -Wait -PassThru
+          if ($second.ExitCode -ne 0) { throw "second settings instance exited with $($second.ExitCode)" }
+          Start-Sleep -Seconds 1
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bitmap = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+          [System.Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+          $bitmap.Save("$PWD\settings.png")
+          "Screenshot (base64 PNG):"
+          [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\settings.png"))
+          $settings.Refresh()
+          "Settings working set: {0:N1} MB" -f ($settings.WorkingSet64 / 1MB)
+          Stop-Process -Id $settings.Id
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke
+          path: settings.png
+          if-no-files-found: ignore

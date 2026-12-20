@@ -300,7 +300,7 @@ Each milestone ends with a working build, updated docs and the acceptance checks
 | Milestone | Status |
 |---|---|
 | M0 Skeleton | done |
-| M1 Settings + tray + autostart | open |
+| M1 Settings + tray + autostart | done |
 | M2 Menu bar | open |
 | M3 Taskbar hiding + crash safety | open |
 | M4 Dock | open |
