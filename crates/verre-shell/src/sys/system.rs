@@ -34,6 +34,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DEVICE_NOTIFY_WINDOW_HANDLE, EVENT_SYSTEM_FOREGROUND, IDYES, MB_ICONQUESTION, MB_SETFOREGROUND,
     MB_TOPMOST, MB_YESNO, SW_SHOWNORMAL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+};
 
 use super::window::notify_foreground_changed;
 
@@ -408,4 +411,22 @@ pub fn lock() -> Result<()> {
 pub fn log_out() -> Result<()> {
     // SAFETY: logs off the current user, no privilege needed.
     unsafe { ExitWindowsEx(EWX_LOGOFF, SHUTDOWN_REASON(0)) }
+}
+
+// Honours both our own setting and the Windows "Animation effects" switch
+pub fn motion_allowed(reduce_motion: bool) -> bool {
+    if reduce_motion {
+        return false;
+    }
+    let mut enabled = windows::core::BOOL(1);
+    // SAFETY: enabled is a valid BOOL out pointer for this query.
+    let _ = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(&mut enabled as *mut _ as *mut _),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    enabled.as_bool()
 }

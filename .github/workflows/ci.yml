@@ -292,6 +292,23 @@ jobs:
           "Apps light theme after the dark mode tile: $light"
           if ($light -ne 0) { throw "dark mode tile did not switch Windows to dark" }
           Save-Screenshot "$PWD\control-center-dark.png" ($panel.Bottom + 20)
+          [Ipc]::Escape()
+          Start-Sleep -Milliseconds 500
+          $plain = Get-Content $config -Raw
+          $plain -replace '\[appearance\]\r?\n', "[appearance]`r`naccent = `"#f74f9e`"`r`n" | Set-Content $config
+          Send-Verre "Verre.ConfigChanged"
+          Start-Sleep -Seconds 1
+          Send-Verre "Verre.ToggleControlCenter"
+          Start-Sleep -Seconds 1
+          Save-Screenshot "$PWD\dark-review.png" $screen.Height
+          [Ipc]::Escape()
+          Start-Sleep -Milliseconds 500
+          $plain | Set-Content $config -NoNewline
+          Send-Verre "Verre.ConfigChanged"
+          Start-Sleep -Seconds 1
+          Send-Verre "Verre.ToggleControlCenter"
+          Start-Sleep -Milliseconds 500
+          if ([Ipc]::PanelRect().Right -le 0) { throw "control centre did not reopen" }
           [Ipc]::Click($panel.Left + 247, $panel.Top + 207)
           Start-Sleep -Seconds 2
           if ((Get-LightTheme) -ne 1) { throw "dark mode tile did not switch back to light" }
@@ -385,16 +402,16 @@ jobs:
           Wait-Process -Id $settings.Id -Timeout 10 -ErrorAction SilentlyContinue
           # The single instance mutex can outlive the killed process for a moment
           Start-Sleep -Seconds 2
-          $settings = Start-Process smoke\verre.exe -ArgumentList "--settings", "widgets" -PassThru -RedirectStandardError "$PWD\settings-err.txt"
+          $settings = Start-Process smoke\verre.exe -ArgumentList "--settings", "appearance" -PassThru -RedirectStandardError "$PWD\settings-err.txt"
           Start-Sleep -Seconds 5
           [System.Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
-          $bitmap.Save("$PWD\settings-widgets.png")
-          "Widgets screenshot (base64 PNG):"
-          [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\settings-widgets.png"))
+          $bitmap.Save("$PWD\settings-appearance.png")
+          "Appearance screenshot (base64 PNG):"
+          [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\settings-appearance.png"))
           if ($settings.HasExited) {
               Get-Content "$PWD\settings-err.txt"
               Get-Content "$env:LOCALAPPDATA\Verre\logs\verre.log" -Tail 20
-              throw "settings with the widgets section exited with $($settings.ExitCode)"
+              throw "settings with the appearance section exited with $($settings.ExitCode)"
           }
           Stop-Process -Id $settings.Id
       - uses: actions/upload-artifact@v4

@@ -15,11 +15,12 @@ pub struct Theme {
 }
 
 impl Theme {
-    pub fn new(dark: bool) -> Self {
+    pub fn new(dark: bool, accent: [u8; 3]) -> Self {
+        let accent = Color32::from_rgb(accent[0], accent[1], accent[2]);
         if dark {
             Self {
                 dark,
-                accent: Color32::from_rgb(0x0a, 0x84, 0xff),
+                accent,
                 window: Color32::from_rgb(0x1e, 0x1e, 0x20),
                 sidebar: Color32::from_rgb(0x2a, 0x2a, 0x2d),
                 card: Color32::from_rgb(0x2c, 0x2c, 0x2f),
@@ -30,7 +31,7 @@ impl Theme {
         } else {
             Self {
                 dark,
-                accent: Color32::from_rgb(0x00, 0x7a, 0xff),
+                accent,
                 window: Color32::from_rgb(0xf5, 0xf5, 0xf7),
                 sidebar: Color32::from_rgb(0xe9, 0xe9, 0xec),
                 card: Color32::WHITE,
@@ -135,6 +136,41 @@ impl Theme {
                 .inner
         })
         .inner
+    }
+
+    // A colour dot like the macOS accent picker; None draws the multicolour Windows choice
+    pub fn swatch(&self, ui: &mut Ui, rgb: Option<[u8; 3]>, selected: bool) -> Response {
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+        let painter = ui.painter();
+        let center = rect.center();
+        match rgb {
+            Some([r, g, b]) => {
+                painter.circle_filled(center, 9.0, Color32::from_rgb(r, g, b));
+            }
+            None => {
+                let colours = verre_core::theme::ACCENTS;
+                for (i, (_, [r, g, b])) in colours.iter().enumerate() {
+                    let start = i as f32 / colours.len() as f32 * std::f32::consts::TAU;
+                    let end = (i + 1) as f32 / colours.len() as f32 * std::f32::consts::TAU;
+                    let points: Vec<_> = std::iter::once(center)
+                        .chain((0..=6).map(|k| {
+                            let a = start + (end - start) * k as f32 / 6.0;
+                            center + Vec2::angled(a) * 9.0
+                        }))
+                        .collect();
+                    painter.add(egui::Shape::convex_polygon(
+                        points,
+                        Color32::from_rgb(*r, *g, *b),
+                        Stroke::NONE,
+                    ));
+                }
+            }
+        }
+        if selected {
+            painter.circle_stroke(center, 10.5, Stroke::new(2.0, self.text));
+            painter.circle_filled(center, 3.0, Color32::WHITE);
+        }
+        response
     }
 
     pub fn toggle_row(&self, ui: &mut Ui, label: &str, on: &mut bool) -> bool {

@@ -40,6 +40,11 @@ impl Color {
         Self { r, g, b, a }
     }
 
+    pub fn rgb8(rgb: [u8; 3]) -> Self {
+        let c = |v: u8| f32::from(v) / 255.0;
+        Self::rgba(c(rgb[0]), c(rgb[1]), c(rgb[2]), 1.0)
+    }
+
     pub fn with_alpha(self, a: f32) -> Self {
         Self {
             a: self.a * a,
@@ -550,5 +555,9 @@ impl LayeredTarget {
 
     pub fn present(&self, hwnd: HWND, x: i32, y: i32) -> Result<()> {
         self.surface.present(hwnd, x, y, 1.0)
+    }
+
+    pub fn present_faded(&self, hwnd: HWND, x: i32, y: i32, opacity: f32) -> Result<()> {
+        self.surface.present(hwnd, x, y, opacity)
     }
 }

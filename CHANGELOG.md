@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### M6: Appearance and polish
+
+- Appearance section in settings: light, dark or follow Windows, accent colour (eight presets or the Windows accent), glass tint, corner radius, text size and reduce motion. Changes apply live.
+- Accent colour drives the active Control Centre tiles and the settings app. Text on light accents switches to black for contrast.
+- Control Centre fades in and drops into place over 180 ms.
+- Animations also stop when the Windows "Animation effects" switch is off, not only with reduce motion.
+- Glass stays a tinted, layered surface. Windows offers no backdrop blur for per pixel alpha windows, so real blur would mean giving up the see-through menu bar.
+
 ### M9: Desktop widgets
 
 - Calendar and Weather glass tiles on the desktop, top left below the menu bar. They sit under every window, let clicks through to the desktop and stay visible on show desktop.

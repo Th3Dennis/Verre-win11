@@ -20,6 +20,9 @@ const PAD: f32 = 12.0;
 const EDGE: f32 = 8.0;
 const DROP: f32 = 6.0;
 const VK_ESCAPE: u32 = 0x1b;
+const OPEN_TIMER: usize = 1;
+const FRAME_MS: u32 = 15;
+const OPEN_TIME: Duration = Duration::from_millis(180);
 // A click on the menu bar button first takes focus away, which already closed the panel
 const REOPEN_GUARD: Duration = Duration::from_millis(300);
 
@@ -112,11 +115,17 @@ struct Palette {
 }
 
 impl Palette {
-    fn new(dark: bool, tint: f32) -> Self {
+    fn new(dark: bool, tint: f32, accent: [u8; 3]) -> Self {
         let tint = tint.clamp(0.0, 1.0);
         let white = |a| Color::rgba(1.0, 1.0, 1.0, a);
         let black = |a| Color::rgba(0.0, 0.0, 0.0, a);
-        let accent = Color::rgba(0.0, 0.48, 1.0, 1.0);
+        let [r, g, b] = accent.map(|v| f32::from(v) / 255.0);
+        let on_accent = if 0.299 * r + 0.587 * g + 0.114 * b > 0.72 {
+            Color::rgba(0.0, 0.0, 0.0, 0.85)
+        } else {
+            white(1.0)
+        };
+        let accent = Color::rgb8(accent);
         // Without a backdrop blur the panel needs more body than the dock to stay readable
         if dark {
             Self {
@@ -130,7 +139,7 @@ impl Palette {
                 weak: white(0.6),
                 off: white(0.16),
                 accent,
-                on_accent: white(1.0),
+                on_accent,
                 track: white(0.14),
                 fill: white(0.92),
                 knob_rim: black(0.25),
@@ -147,7 +156,7 @@ impl Palette {
                 weak: black(0.5),
                 off: black(0.08),
                 accent,
-                on_accent: white(1.0),
+                on_accent,
                 track: black(0.1),
                 fill: white(1.0),
                 knob_rim: black(0.18),
@@ -224,6 +233,7 @@ struct Panel {
     press: Option<Target>,
     origin: (i32, i32),
     dpi: u32,
+    opened: Option<Instant>,
 }
 
 pub struct ControlCenter {
@@ -319,8 +329,13 @@ impl ControlCenter {
             press: None,
             origin: (0, 0),
             dpi: monitor.dpi,
+            opened: None,
         };
         panel.refresh(self.config.output_device);
+        if sys::motion_allowed(self.appearance.reduce_motion) {
+            panel.opened = Some(Instant::now());
+            panel.window.set_timer(OPEN_TIMER, FRAME_MS);
+        }
         self.panel = Some(panel);
         self.render();
         if let Some(panel) = &self.panel {
@@ -399,6 +414,13 @@ impl ControlCenter {
                 }
             }
             Input::CaptureLost => panel.press = None,
+            Input::Timer(OPEN_TIMER) => {
+                if panel.opened.is_none_or(|at| at.elapsed() >= OPEN_TIME) {
+                    panel.opened = None;
+                    panel.window.kill_timer(OPEN_TIMER);
+                }
+                self.render();
+            }
             _ => {}
         }
     }
@@ -522,7 +544,11 @@ impl ControlCenter {
         }
 
         let dark = theme::is_dark(self.appearance.theme);
-        let palette = Palette::new(dark, self.appearance.tint_opacity);
+        let palette = Palette::new(
+            dark,
+            self.appearance.tint_opacity,
+            theme::accent(&self.appearance),
+        );
         let mut hits = Vec::new();
         let result = panel.target.as_ref().map(|target| {
             target.draw(&self.factory, |canvas| {
@@ -552,10 +578,15 @@ impl ControlCenter {
         panel.hits = hits;
         match result {
             Some(Ok(())) => {
+                // Drops in from just under the menu bar while fading in
+                let t = panel.opened.map_or(1.0, |at| {
+                    (at.elapsed().as_secs_f32() / OPEN_TIME.as_secs_f32()).min(1.0)
+                });
+                let ease = 1.0 - (1.0 - t).powi(3);
+                let lift = ((1.0 - ease) * 10.0 * panel.dpi as f32 / 96.0).round() as i32;
                 if let Some(target) = &panel.target {
-                    if let Err(e) =
-                        target.present(panel.window.hwnd(), panel.origin.0, panel.origin.1)
-                    {
+                    let (x, y) = (panel.origin.0, panel.origin.1 - lift);
+                    if let Err(e) = target.present_faded(panel.window.hwnd(), x, y, ease) {
                         log::error!("control centre present failed: {e}");
                     }
                 }

@@ -853,7 +853,7 @@ impl Dock {
 
     fn kick(&mut self) {
         let (magnify, shown) = self.targets();
-        if self.appearance.reduce_motion {
+        if !sys::motion_allowed(self.appearance.reduce_motion) {
             self.magnify = magnify;
             self.shown = shown;
         } else if (magnify != self.magnify || shown != self.shown) && !self.animating {
