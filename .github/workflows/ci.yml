@@ -195,7 +195,7 @@ jobs:
           Assert-Dock | Out-Null
 
           $notepad = Start-Process notepad -PassThru
-          for ($i = 0; $i -lt 20 -and $notepad.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 250; $notepad.Refresh() }
+          for ($i = 0; $i -lt 80 -and $notepad.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 250; $notepad.Refresh() }
           if ($notepad.MainWindowHandle -eq 0) { throw "notepad has no window" }
           [Ipc]::ShowWindow($notepad.MainWindowHandle, 3) | Out-Null
           "Activated notepad: {0}" -f [Ipc]::Activate($notepad.MainWindowHandle)
