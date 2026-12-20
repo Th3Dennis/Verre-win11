@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### M7: Multi monitor
+
+- Menu bar on every display, on by default. One bar window per display reserves its own top edge; the items and clock are shared. Can be limited to the main display in settings.
+- Dock on the main display, or following the app in front: it moves to the display of the focused window when focus changes. This reacts to the existing foreground hook, so idle cost stays at zero; following the mouse would need a global mouse hook.
+- Control Centre opens on the display under the mouse.
+- Displays added, removed or rescaled are picked up from `WM_DISPLAYCHANGE` and `WM_DPICHANGED`; bars are created or dropped to match.
+
 ### M6: Appearance and polish
 
 - Appearance section in settings: light, dark or follow Windows, accent colour (eight presets or the Windows accent), glass tint, corner radius, text size and reduce motion. Changes apply live.

@@ -7,7 +7,7 @@ use verre_render::d2d::{
     Align, Canvas, Color, DrawError, Factory, LayeredTarget, Rect, TextFormat,
 };
 
-use crate::sys::{self, Event, Input, NowPlaying, OwnedWindow};
+use crate::sys::{self, Event, Input, Monitor, NowPlaying, OwnedWindow};
 use crate::ShellError;
 
 const PANEL_CLASS: &str = "VerreControlCenter";
@@ -232,7 +232,7 @@ struct Panel {
     hits: Vec<(Target, Rect)>,
     press: Option<Target>,
     origin: (i32, i32),
-    dpi: u32,
+    monitor: Monitor,
     opened: Option<Instant>,
 }
 
@@ -306,7 +306,6 @@ impl ControlCenter {
         let audio = sys::Audio::new()
             .inspect_err(|e| log::warn!("audio endpoint unavailable: {e}"))
             .ok();
-        let monitor = sys::primary_monitor();
         let mut panel = Panel {
             window,
             target: None,
@@ -328,7 +327,7 @@ impl ControlCenter {
             hits: Vec::new(),
             press: None,
             origin: (0, 0),
-            dpi: monitor.dpi,
+            monitor: sys::cursor_monitor(),
             opened: None,
         };
         panel.refresh(self.config.output_device);
@@ -380,7 +379,7 @@ impl ControlCenter {
 
     fn input(&mut self, input: Input) {
         let Some(panel) = &mut self.panel else { return };
-        let scale = panel.dpi as f32 / 96.0;
+        let scale = panel.monitor.dpi as f32 / 96.0;
         let dips = |x: i32, y: i32| (x as f32 / scale, y as f32 / scale);
         match input {
             Input::Key(VK_ESCAPE) | Input::Deactivated => self.close(),
@@ -518,8 +517,7 @@ impl ControlCenter {
         let width = PAD * 2.0 + COLUMNS as f32 * UNIT + (COLUMNS - 1) as f32 * GAP;
         let height = PAD * 2.0 + rows * UNIT + (rows - 1.0) * GAP;
 
-        let monitor = sys::primary_monitor();
-        panel.dpi = monitor.dpi;
+        let monitor = panel.monitor;
         let scale = monitor.dpi as f32 / 96.0;
         let size = (
             (width * scale).ceil() as u32,
@@ -583,7 +581,7 @@ impl ControlCenter {
                     (at.elapsed().as_secs_f32() / OPEN_TIME.as_secs_f32()).min(1.0)
                 });
                 let ease = 1.0 - (1.0 - t).powi(3);
-                let lift = ((1.0 - ease) * 10.0 * panel.dpi as f32 / 96.0).round() as i32;
+                let lift = ((1.0 - ease) * 10.0 * panel.monitor.dpi as f32 / 96.0).round() as i32;
                 if let Some(target) = &panel.target {
                     let (x, y) = (panel.origin.0, panel.origin.1 - lift);
                     if let Err(e) = target.present_faded(panel.window.hwnd(), x, y, ease) {

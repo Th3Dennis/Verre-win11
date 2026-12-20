@@ -175,22 +175,63 @@ fn volume_glyph(volume: sys::Volume) -> &'static str {
     }
 }
 
-pub struct MenuBar {
-    hits: Vec<(Item, Rect)>,
-    target: Option<LayeredTarget>,
+// One bar window per display, all showing the same items
+struct Screen {
+    window: sys::BarWindow,
+    monitor: Monitor,
+    size: (u32, u32),
     origin: (i32, i32),
+    target: Option<LayeredTarget>,
+    hits: Vec<(Item, Rect)>,
+}
+
+impl Screen {
+    fn new(window: sys::BarWindow) -> Self {
+        Self {
+            window,
+            monitor: sys::primary_monitor(),
+            size: (0, 0),
+            origin: (0, 0),
+            target: None,
+            hits: Vec::new(),
+        }
+    }
+
+    fn scale(&self) -> f32 {
+        self.monitor.dpi as f32 / 96.0
+    }
+
+    fn hwnd(&self) -> isize {
+        self.window.window().hwnd().0 as isize
+    }
+
+    fn place(&mut self, monitor: Monitor, height: f32) {
+        self.monitor = monitor;
+        let rc = self
+            .window
+            .place(&monitor, (height * self.scale()).round() as i32);
+        self.size = (
+            (rc.right - rc.left).max(1) as u32,
+            (rc.bottom - rc.top).max(1) as u32,
+        );
+        self.origin = (rc.left, rc.top);
+        if self.target.as_ref().is_some_and(|t| t.size() != self.size) {
+            self.target = None;
+        }
+    }
+}
+
+pub struct MenuBar {
+    screens: Vec<Screen>,
     fonts: Fonts,
     factory: Rc<Factory>,
     audio: Option<sys::Audio>,
     _network_watcher: Option<sys::NetworkWatcher>,
     _power: sys::PowerNotifications,
     _hook: sys::ForegroundHook,
-    window: sys::BarWindow,
     config: MenuBarConfig,
     appearance: Appearance,
     dark: bool,
-    monitor: Monitor,
-    size: (u32, u32),
     app_name: String,
     clock: String,
     network: Network,
@@ -211,22 +252,17 @@ impl MenuBar {
             .inspect_err(|e| log::warn!("network status unavailable: {e}"))
             .ok();
         let mut bar = Self {
-            hits: Vec::new(),
-            target: None,
-            origin: (0, 0),
+            _power: sys::PowerNotifications::register(window.window().hwnd()),
+            screens: vec![Screen::new(window)],
             fonts,
             factory,
             volume: audio.as_ref().and_then(sys::Audio::volume),
             audio,
             _network_watcher: network_watcher,
-            _power: sys::PowerNotifications::register(window.window().hwnd()),
             _hook: sys::ForegroundHook::install(),
-            window,
             config: config.menubar.clone(),
             appearance: config.appearance.clone(),
             dark: theme::is_dark(config.appearance.theme),
-            monitor: sys::primary_monitor(),
-            size: (0, 0),
             app_name: String::new(),
             clock: String::new(),
             network: sys::network(),
@@ -244,7 +280,8 @@ impl MenuBar {
         if config.appearance.font_scale != self.appearance.font_scale {
             self.fonts = Fonts::new(&self.factory, config.appearance.font_scale)?;
         }
-        let height_changed = config.menubar.height != self.config.height;
+        let height_changed = config.menubar.height != self.config.height
+            || config.menubar.all_displays != self.config.all_displays;
         self.config = config.menubar.clone();
         self.appearance = config.appearance.clone();
         self.dark = theme::is_dark(self.appearance.theme);
@@ -256,21 +293,28 @@ impl MenuBar {
         Ok(())
     }
 
-    fn scale(&self) -> f32 {
-        self.monitor.dpi as f32 / 96.0
-    }
-
     fn place(&mut self) {
-        self.monitor = sys::primary_monitor();
-        let height = (self.config.height.max(16) as f32 * self.scale()).round() as i32;
-        let rc = self.window.place(&self.monitor, height);
-        self.size = (
-            (rc.right - rc.left).max(1) as u32,
-            (rc.bottom - rc.top).max(1) as u32,
-        );
-        self.origin = (rc.left, rc.top);
-        if self.target.as_ref().is_some_and(|t| t.size() != self.size) {
-            self.target = None;
+        let mut monitors = sys::monitors();
+        if !self.config.all_displays {
+            monitors.truncate(1);
+        }
+        let before = self.screens.len();
+        self.screens.truncate(monitors.len().max(1));
+        while self.screens.len() < monitors.len() {
+            match sys::BarWindow::create(BAR_CLASS) {
+                Ok(window) => self.screens.push(Screen::new(window)),
+                Err(e) => {
+                    log::error!("failed to create menu bar window: {e}");
+                    break;
+                }
+            }
+        }
+        if self.screens.len() != before {
+            log::info!("menu bar on {} displays", self.screens.len());
+        }
+        let height = self.config.height.max(16) as f32;
+        for (screen, monitor) in self.screens.iter_mut().zip(monitors) {
+            screen.place(monitor, height);
         }
         self.paint();
     }
@@ -306,7 +350,8 @@ impl MenuBar {
             None => time,
         };
         let elapsed = u32::from(now.second) * 1000 + u32::from(now.millis);
-        self.window
+        self.screens[0]
+            .window
             .window()
             .set_timer(sys::CLOCK_TIMER, 60_000u32.saturating_sub(elapsed) + 20);
         self.paint();
@@ -315,10 +360,21 @@ impl MenuBar {
     pub fn handle(&mut self, event: Event, owner: HWND) -> Option<Action> {
         match event {
             Event::BarPaint => self.paint(),
-            Event::BarClick { x, y } => return self.click(x, y, owner),
-            Event::BarAppBar { notification, flag } => match notification {
+            Event::BarClick { bar, x, y } => return self.click(bar, x, y, owner),
+            Event::BarAppBar {
+                bar,
+                notification,
+                flag,
+            } => match notification {
                 ABN_POSCHANGED => self.place(),
-                ABN_FULLSCREENAPP => self.window.set_topmost(!flag),
+                ABN_FULLSCREENAPP => {
+                    if let Some(screen) = self.screens.iter().find(|s| s.hwnd() == bar) {
+                        // Explorer tells every bar, only the display with the full screen app steps back
+                        let covered =
+                            flag && sys::foreground_monitor().is_none_or(|m| m == screen.monitor);
+                        screen.window.set_topmost(!covered);
+                    }
+                }
                 _ => {}
             },
             Event::BarDpiChanged | Event::DisplayChanged => self.place(),
@@ -352,9 +408,9 @@ impl MenuBar {
         None
     }
 
-    fn layout(&self) -> Vec<(Item, Rect)> {
+    fn layout(&self, screen: &Screen) -> Vec<(Item, Rect)> {
         let height = self.config.height as f32;
-        let width = self.size.0 as f32 / self.scale();
+        let width = screen.size.0 as f32 / screen.scale();
         let row = |left: f32, right: f32| Rect::new(left, 0.0, right, height);
         let text_width = |format: &TextFormat, text: &str| {
             self.factory.text_width(format, text) + ITEM_PADDING * 2.0
@@ -403,18 +459,14 @@ impl MenuBar {
     }
 
     fn paint(&mut self) {
-        if self.size.0 == 0 {
-            return;
-        }
-        if self.target.is_none() {
-            match self
-                .factory
-                .layered(self.size.0, self.size.1, self.monitor.dpi as f32)
-            {
-                Ok(target) => self.target = Some(target),
-                Err(e) => {
-                    log::error!("failed to create menu bar surface: {e}");
-                    return;
+        for screen in &mut self.screens {
+            if screen.target.is_none() && screen.size.0 > 0 {
+                match self
+                    .factory
+                    .layered(screen.size.0, screen.size.1, screen.monitor.dpi as f32)
+                {
+                    Ok(target) => screen.target = Some(target),
+                    Err(e) => log::error!("failed to create menu bar surface: {e}"),
                 }
             }
         }
@@ -423,31 +475,47 @@ impl MenuBar {
             self.config.transparent,
             self.appearance.tint_opacity,
         );
-        let items = self.layout();
-        let Some(target) = &self.target else { return };
-        let scale = self.scale();
-        let full = Rect::new(
-            0.0,
-            0.0,
-            self.size.0 as f32 / scale,
-            self.size.1 as f32 / scale,
-        );
-        let result = target.draw(&self.factory, |canvas| {
-            canvas.fill_rounded_rect(full, 0.0, palette.background);
-            for (item, rect) in &items {
-                self.draw_item(canvas, *item, *rect, &palette);
-            }
-        });
-        self.hits = items;
-        match result {
-            Ok(()) => {
-                let hwnd = self.window.window().hwnd();
-                if let Err(e) = target.present(hwnd, self.origin.0, self.origin.1) {
-                    log::error!("menu bar present failed: {e}");
+        let mut outcomes = Vec::with_capacity(self.screens.len());
+        for screen in &self.screens {
+            let items = self.layout(screen);
+            let Some(target) = &screen.target else {
+                outcomes.push((items, false));
+                continue;
+            };
+            let scale = screen.scale();
+            let full = Rect::new(
+                0.0,
+                0.0,
+                screen.size.0 as f32 / scale,
+                screen.size.1 as f32 / scale,
+            );
+            let result = target.draw(&self.factory, |canvas| {
+                canvas.fill_rounded_rect(full, 0.0, palette.background);
+                for (item, rect) in &items {
+                    self.draw_item(canvas, *item, *rect, &palette);
                 }
+            });
+            let recreate = match result {
+                Ok(()) => {
+                    let hwnd = screen.window.window().hwnd();
+                    if let Err(e) = target.present(hwnd, screen.origin.0, screen.origin.1) {
+                        log::error!("menu bar present failed: {e}");
+                    }
+                    false
+                }
+                Err(DrawError::Recreate) => true,
+                Err(DrawError::Other(e)) => {
+                    log::error!("menu bar draw failed: {e}");
+                    false
+                }
+            };
+            outcomes.push((items, recreate));
+        }
+        for (screen, (items, recreate)) in self.screens.iter_mut().zip(outcomes) {
+            screen.hits = items;
+            if recreate {
+                screen.target = None;
             }
-            Err(DrawError::Recreate) => self.target = None,
-            Err(DrawError::Other(e)) => log::error!("menu bar draw failed: {e}"),
         }
     }
 
@@ -549,14 +617,15 @@ impl MenuBar {
         );
     }
 
-    fn click(&mut self, x: i32, y: i32, owner: HWND) -> Option<Action> {
-        let scale = self.scale();
+    fn click(&mut self, bar: isize, x: i32, y: i32, owner: HWND) -> Option<Action> {
+        let screen = self.screens.iter().find(|s| s.hwnd() == bar)?;
+        let scale = screen.scale();
         let (x, y) = (x as f32 / scale, y as f32 / scale);
-        let (item, rect) = *self.hits.iter().find(|(_, r)| r.contains(x, y))?;
+        let (item, rect) = *screen.hits.iter().find(|(_, r)| r.contains(x, y))?;
         match item {
             Item::Logo => {
-                let screen_x = self.monitor.left + (rect.left * scale) as i32;
-                let screen_y = self.monitor.top + self.size.1 as i32;
+                let screen_x = screen.origin.0 + (rect.left * scale) as i32;
+                let screen_y = screen.origin.1 + screen.size.1 as i32;
                 return self.logo_menu(owner, screen_x, screen_y);
             }
             Item::Clock => sys::press_win_with('N'),

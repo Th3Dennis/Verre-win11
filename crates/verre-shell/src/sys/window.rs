@@ -69,10 +69,21 @@ pub enum Event {
     TaskbarCreated,
     TaskbarShown,
     TrayOpen,
-    TrayMenu { x: i32, y: i32 },
+    TrayMenu {
+        x: i32,
+        y: i32,
+    },
     BarPaint,
-    BarClick { x: i32, y: i32 },
-    BarAppBar { notification: u32, flag: bool },
+    BarClick {
+        bar: isize,
+        x: i32,
+        y: i32,
+    },
+    BarAppBar {
+        bar: isize,
+        notification: u32,
+        flag: bool,
+    },
     BarDpiChanged,
     DisplayChanged,
     ThemeChanged,
@@ -215,9 +226,14 @@ extern "system" fn bar_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         WM_LBUTTONUP => {
             let (x, y) = split_point(lparam.0 as usize);
-            Some(Event::BarClick { x, y })
+            Some(Event::BarClick {
+                bar: hwnd.0 as isize,
+                x,
+                y,
+            })
         }
         APPBAR_CALLBACK => Some(Event::BarAppBar {
+            bar: hwnd.0 as isize,
             notification: wparam.0 as u32,
             flag: lparam.0 != 0,
         }),
