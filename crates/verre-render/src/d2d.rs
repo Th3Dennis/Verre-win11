@@ -191,7 +191,7 @@ impl Factory {
         // SAFETY: the layout is created and measured within this block.
         unsafe {
             self.dwrite
-                .CreateTextLayout(&wide(text), &format.0, f32::MAX, f32::MAX)
+                .CreateTextLayout(&wide(text), &format.0, 4096.0, 256.0)
                 .and_then(|layout| layout.GetMetrics(&mut metrics))
                 .map_or(0.0, |()| metrics.widthIncludingTrailingWhitespace)
         }
