@@ -49,6 +49,7 @@ impl Shell {
                     log::error!("failed to add tray icon after taskbar restart");
                 }
             }
+            Event::TaskbarShown => self.taskbar.hide_again(),
             Event::TrayOpen => open_settings(),
             Event::TrayMenu { x, y } => self.tray_menu(x, y),
             event => {

@@ -37,6 +37,7 @@ pub fn recover_unclean_exit() {
 #[derive(Default)]
 pub struct Taskbar {
     hidden: Option<u32>,
+    watcher: Option<sys::TaskbarWatcher>,
 }
 
 impl Taskbar {
@@ -56,14 +57,24 @@ impl Taskbar {
         log::info!("taskbar hidden");
     }
 
-    pub fn reapply(&self) {
+    // Also called after an Explorer restart, which needs a fresh hook on the new process
+    pub fn reapply(&mut self) {
         if let Some(original) = self.hidden {
             sys::set_taskbar_state(original | sys::ABS_AUTOHIDE);
+            self.watcher = None;
+            self.watcher = sys::TaskbarWatcher::install();
+            sys::show_taskbars(false);
+        }
+    }
+
+    pub fn hide_again(&self) {
+        if self.hidden.is_some() {
             sys::show_taskbars(false);
         }
     }
 
     pub fn show(&mut self) {
+        self.watcher = None;
         if self.hidden.take().is_some() {
             restore();
         }

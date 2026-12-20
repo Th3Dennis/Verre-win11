@@ -31,6 +31,7 @@ const NETWORK_CHANGED: u32 = WM_APP + 3;
 const VOLUME_CHANGED: u32 = WM_APP + 4;
 const AUDIO_DEVICE_CHANGED: u32 = WM_APP + 5;
 const FOREGROUND_CHANGED: u32 = WM_APP + 6;
+const TASKBAR_SHOWN: u32 = WM_APP + 7;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 pub const CLOCK_TIMER: usize = 1;
 
@@ -38,6 +39,7 @@ pub const CLOCK_TIMER: usize = 1;
 pub enum Event {
     Ipc(Message),
     TaskbarCreated,
+    TaskbarShown,
     TrayOpen,
     TrayMenu { x: i32, y: i32 },
     BarPaint,
@@ -108,6 +110,7 @@ fn translate_main(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Event> {
         VOLUME_CHANGED => Some(Event::VolumeChanged),
         AUDIO_DEVICE_CHANGED => Some(Event::AudioDeviceChanged),
         FOREGROUND_CHANGED => Some(Event::Foreground),
+        TASKBAR_SHOWN => Some(Event::TaskbarShown),
         WM_CLOSE => Some(Event::Ipc(Message::Quit)),
         // The process may be ended right after this returns, so restore synchronously
         WM_ENDSESSION if wparam.0 != 0 => {
@@ -331,6 +334,10 @@ pub fn notify_audio_device_changed() {
 // WinEvent callbacks run inside GetMessageW, so a posted message is needed to wake the loop
 pub fn notify_foreground_changed() {
     post_to_main(FOREGROUND_CHANGED);
+}
+
+pub fn notify_taskbar_shown() {
+    post_to_main(TASKBAR_SHOWN);
 }
 
 pub fn pump() -> bool {

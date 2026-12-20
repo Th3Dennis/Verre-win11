@@ -5,8 +5,14 @@ use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::System::Diagnostics::Debug::{
     SetUnhandledExceptionFilter, EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS,
 };
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABM_SETSTATE, APPBARDATA};
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, ShowWindow, SW_HIDE, SW_SHOWNA};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowExW, GetClassNameW, GetWindowThreadProcessId, ShowWindow, EVENT_OBJECT_SHOW,
+    OBJID_WINDOW, SW_HIDE, SW_SHOWNA, WINEVENT_OUTOFCONTEXT,
+};
+
+use super::window::notify_taskbar_shown;
 
 pub use windows::Win32::UI::Shell::ABS_AUTOHIDE;
 
@@ -52,6 +58,59 @@ pub fn show_taskbars(visible: bool) -> usize {
         let _ = unsafe { ShowWindow(*hwnd, cmd) };
     }
     windows.len()
+}
+
+fn is_taskbar(hwnd: HWND) -> bool {
+    let mut buf = [0u16; 32];
+    // SAFETY: buf is a valid output buffer.
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) }.max(0) as usize;
+    let class = String::from_utf16_lossy(&buf[..len]);
+    class == "Shell_TrayWnd" || class == "Shell_SecondaryTrayWnd"
+}
+
+unsafe extern "system" fn show_callback(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    object: i32,
+    _child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if object == OBJID_WINDOW.0 && is_taskbar(hwnd) {
+        notify_taskbar_shown();
+    }
+}
+
+// Explorer shows the taskbar again on its own (auto hide changes, Start menu), so watch for that
+pub struct TaskbarWatcher(HWINEVENTHOOK);
+
+impl TaskbarWatcher {
+    pub fn install() -> Option<Self> {
+        let tray = *taskbar_windows().first()?;
+        let mut pid = 0;
+        // SAFETY: out of context hook limited to Explorer's process, removed on drop.
+        unsafe {
+            GetWindowThreadProcessId(tray, Some(&mut pid));
+            let hook = SetWinEventHook(
+                EVENT_OBJECT_SHOW,
+                EVENT_OBJECT_SHOW,
+                None,
+                Some(show_callback),
+                pid,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            );
+            (!hook.is_invalid()).then_some(Self(hook))
+        }
+    }
+}
+
+impl Drop for TaskbarWatcher {
+    fn drop(&mut self) {
+        // SAFETY: removes the hook installed in install.
+        let _ = unsafe { UnhookWinEvent(self.0) };
+    }
 }
 
 static CRASH_HANDLER: OnceLock<fn()> = OnceLock::new();
