@@ -481,7 +481,9 @@ jobs:
 
           Start-Process "$app\verre.exe"
           Wait-For "the shell after the upgrade" { [Probe]::Shell() -and -not [Probe]::Taskbar() }
-          $uninstaller = $entry.GetValue("UninstallString").Trim('"')
+          # The upgrade rewrote the uninstall key, so read it again
+          $uninstaller = (Get-ItemProperty $entry.PSPath).UninstallString.Trim('"')
+          "Uninstaller: $uninstaller"
           Start-Process $uninstaller -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait
           Wait-For "the files to be removed" { -not (Test-Path "$app\verre.exe") }
           if ([Probe]::Shell()) { throw "shell still running after uninstall" }
