@@ -8,8 +8,8 @@ use windows::Win32::System::Diagnostics::Debug::{
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABM_SETSTATE, APPBARDATA};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetClassNameW, GetWindowThreadProcessId, ShowWindow, EVENT_OBJECT_SHOW,
-    OBJID_WINDOW, SW_HIDE, SW_SHOWNA, WINEVENT_OUTOFCONTEXT,
+    FindWindowExW, GetClassNameW, ShowWindow, EVENT_OBJECT_SHOW, OBJID_WINDOW, SW_HIDE, SW_SHOWNA,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
 };
 
 use super::window::notify_taskbar_shown;
@@ -82,27 +82,24 @@ unsafe extern "system" fn show_callback(
     }
 }
 
-// Explorer shows the taskbar again on its own (auto hide changes, Start menu), so watch for that
+// Explorer shows the taskbar again on its own (auto hide changes, Start menu, restarts), so watch for that
 pub struct TaskbarWatcher(HWINEVENTHOOK);
 
 impl TaskbarWatcher {
     pub fn install() -> Option<Self> {
-        let tray = *taskbar_windows().first()?;
-        let mut pid = 0;
-        // SAFETY: out of context hook limited to Explorer's process, removed on drop.
-        unsafe {
-            GetWindowThreadProcessId(tray, Some(&mut pid));
-            let hook = SetWinEventHook(
+        // SAFETY: out of context hook, removed on drop.
+        let hook = unsafe {
+            SetWinEventHook(
                 EVENT_OBJECT_SHOW,
                 EVENT_OBJECT_SHOW,
                 None,
                 Some(show_callback),
-                pid,
                 0,
-                WINEVENT_OUTOFCONTEXT,
-            );
-            (!hook.is_invalid()).then_some(Self(hook))
-        }
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            )
+        };
+        (!hook.is_invalid()).then_some(Self(hook))
     }
 }
 

@@ -57,20 +57,24 @@ impl Taskbar {
         log::info!("taskbar hidden");
     }
 
-    // Also called after an Explorer restart, which needs a fresh hook on the new process
     pub fn reapply(&mut self) {
         if let Some(original) = self.hidden {
             sys::set_taskbar_state(original | sys::ABS_AUTOHIDE);
-            self.watcher = None;
-            self.watcher = sys::TaskbarWatcher::install();
+            if self.watcher.is_none() {
+                self.watcher = sys::TaskbarWatcher::install();
+            }
             sys::show_taskbars(false);
         }
     }
 
+    // A restarted Explorer comes back without auto hide, so check the state too
     pub fn hide_again(&self) {
-        if self.hidden.is_some() {
-            sys::show_taskbars(false);
+        let Some(original) = self.hidden else { return };
+        if sys::taskbar_state() & sys::ABS_AUTOHIDE == 0 {
+            log::info!("taskbar shown again by Explorer, hiding it");
+            sys::set_taskbar_state(original | sys::ABS_AUTOHIDE);
         }
+        sys::show_taskbars(false);
     }
 
     pub fn show(&mut self) {
