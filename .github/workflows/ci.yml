@@ -101,6 +101,8 @@ jobs:
           $bitmap = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
           [System.Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
           $bitmap.Save("$PWD\settings.png")
+          "Screenshot (base64 PNG):"
+          [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\settings.png"))
           $settings.Refresh()
           "Settings working set: {0:N1} MB" -f ($settings.WorkingSet64 / 1MB)
           Stop-Process -Id $settings.Id

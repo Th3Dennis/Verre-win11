@@ -27,3 +27,7 @@ lto = true
 codegen-units = 1
 strip = true
 opt-level = 3
+
+# Dependencies (mostly egui) are optimised for size to keep the binary under 5 MB
+[profile.release.package."*"]
+opt-level = "s"
