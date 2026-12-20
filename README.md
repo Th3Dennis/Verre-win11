@@ -32,7 +32,7 @@ Config lives in `%APPDATA%\Verre\config.toml` and is created with defaults on fi
 | Crate | Purpose |
 |---|---|
 | `verre-core` | Config, paths, IPC messages, autostart, logging |
-| `verre-render` | Icons, later Direct2D and DirectComposition helpers |
+| `verre-render` | Icons, Direct2D and DirectWrite helpers |
 | `verre-shell` | Menu bar, dock, Control Centre, taskbar control |
 | `verre-settings` | egui settings app |
 | `verre` | Binary and mode dispatch |

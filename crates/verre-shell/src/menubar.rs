@@ -1,0 +1,661 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::process::Command;
+
+use verre_core::config::{Appearance, Config, MenuBar as MenuBarConfig};
+use verre_core::theme;
+use verre_render::d2d::{Align, Canvas, Color, DrawError, Factory, Rect, Target, TextFormat};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::Shell::{ABN_FULLSCREENAPP, ABN_POSCHANGED};
+
+use crate::sys::{self, Event, MenuItem, Monitor, Network};
+use crate::ShellError;
+
+const BAR_CLASS: &str = "VerreMenuBar";
+const TEXT_FONTS: [&str; 2] = ["Segoe UI Variable Text", "Segoe UI"];
+const ICON_FONTS: [&str; 2] = ["Segoe Fluent Icons", "Segoe MDL2 Assets"];
+const TEXT_SIZE: f32 = 13.0;
+const ICON_SIZE: f32 = 14.0;
+const ITEM_PADDING: f32 = 8.0;
+const ICON_WIDTH: f32 = 30.0;
+
+const MENU_ABOUT: u32 = 1;
+const MENU_SETTINGS: u32 = 2;
+const MENU_SLEEP: u32 = 3;
+const MENU_RESTART: u32 = 4;
+const MENU_SHUTDOWN: u32 = 5;
+const MENU_LOCK: u32 = 6;
+const MENU_LOG_OUT: u32 = 7;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Item {
+    Logo,
+    App,
+    Wifi,
+    Battery,
+    Volume,
+    ControlCenter,
+    Clock,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    OpenSettings,
+}
+
+struct Fonts {
+    text: TextFormat,
+    bold: TextFormat,
+    icons: TextFormat,
+}
+
+impl Fonts {
+    fn new(factory: &Factory, scale: f32) -> Result<Self, ShellError> {
+        let pick = |names: [&'static str; 2]| {
+            names
+                .into_iter()
+                .find(|name| factory.has_font(name))
+                .unwrap_or(names[1])
+        };
+        let text_font = pick(TEXT_FONTS);
+        let icon_font = pick(ICON_FONTS);
+        Ok(Self {
+            text: factory.text_format(text_font, TEXT_SIZE * scale, 400, Align::Center)?,
+            bold: factory.text_format(text_font, TEXT_SIZE * scale, 600, Align::Center)?,
+            icons: factory.text_format(icon_font, ICON_SIZE * scale, 400, Align::Center)?,
+        })
+    }
+}
+
+struct Palette {
+    text: Color,
+    background: Color,
+    warning: Color,
+    charging: Color,
+}
+
+impl Palette {
+    fn new(dark: bool, transparent: bool, tint: f32) -> Self {
+        let (text, base) = if dark {
+            (
+                Color::rgba(1.0, 1.0, 1.0, 0.92),
+                Color::rgba(0.08, 0.08, 0.08, 1.0),
+            )
+        } else {
+            (
+                Color::rgba(0.0, 0.0, 0.0, 0.88),
+                Color::rgba(0.97, 0.97, 0.97, 1.0),
+            )
+        };
+        Self {
+            text,
+            background: if transparent {
+                Color::TRANSPARENT
+            } else {
+                base.with_alpha(tint.clamp(0.0, 1.0) * 0.3)
+            },
+            warning: Color::rgba(0.92, 0.26, 0.24, 1.0),
+            charging: Color::rgba(0.25, 0.78, 0.38, 1.0),
+        }
+    }
+}
+
+pub fn clock_patterns(config: &MenuBarConfig) -> (Option<&'static str>, &'static str) {
+    let date = match (config.show_weekday, config.show_date) {
+        (true, true) => Some("ddd d MMM"),
+        (true, false) => Some("ddd"),
+        (false, true) => Some("d MMM"),
+        (false, false) => None,
+    };
+    (date, if config.clock_24h { "HH:mm" } else { "h:mm tt" })
+}
+
+const IGNORED_CLASSES: [&str; 4] = [
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "NotifyIconOverflowWindow",
+    "TopLevelWindowForOverflowXamlIsland",
+];
+
+pub fn app_name(window: &sys::ForegroundWindow, description: Option<&str>) -> Option<String> {
+    if window.class == "Progman" || window.class == "WorkerW" {
+        return Some("Desktop".into());
+    }
+    if IGNORED_CLASSES.contains(&window.class.as_str()) {
+        return None;
+    }
+    let stem = window
+        .path
+        .as_ref()
+        .and_then(|p| p.file_stem())
+        .map(|s| s.to_string_lossy().into_owned());
+    // UWP apps are hosted by ApplicationFrameHost, their title is the app name
+    if stem
+        .as_deref()
+        .is_some_and(|s| s.eq_ignore_ascii_case("ApplicationFrameHost"))
+        && !window.title.is_empty()
+    {
+        return Some(window.title.clone());
+    }
+    description.map(str::to_owned).or(stem)
+}
+
+fn wifi_glyph(network: Network) -> (&'static str, bool) {
+    match network {
+        Network::Offline => ("\u{E701}", false),
+        Network::Wired => ("\u{E839}", true),
+        Network::Wifi { bars: 0..=1 } => ("\u{E872}", true),
+        Network::Wifi { bars: 2 } => ("\u{E873}", true),
+        Network::Wifi { bars: 3 } => ("\u{E874}", true),
+        Network::Wifi { .. } => ("\u{E701}", true),
+    }
+}
+
+fn volume_glyph(volume: sys::Volume) -> &'static str {
+    match volume.level {
+        _ if volume.muted => "\u{E74F}",
+        l if l <= 0.0 => "\u{E992}",
+        l if l < 0.34 => "\u{E993}",
+        l if l < 0.67 => "\u{E994}",
+        _ => "\u{E995}",
+    }
+}
+
+pub struct MenuBar {
+    hits: Vec<(Item, Rect)>,
+    target: Option<Target>,
+    fonts: Fonts,
+    factory: Factory,
+    audio: Option<sys::Audio>,
+    _network_watcher: Option<sys::NetworkWatcher>,
+    _power: sys::PowerNotifications,
+    _hook: sys::ForegroundHook,
+    window: sys::BarWindow,
+    config: MenuBarConfig,
+    appearance: Appearance,
+    dark: bool,
+    monitor: Monitor,
+    size: (u32, u32),
+    app_name: String,
+    clock: String,
+    network: Network,
+    battery: Option<sys::Battery>,
+    volume: Option<sys::Volume>,
+    descriptions: HashMap<PathBuf, Option<String>>,
+}
+
+impl MenuBar {
+    pub fn new(config: &Config) -> Result<Self, ShellError> {
+        let window = sys::BarWindow::create(BAR_CLASS)?;
+        let factory = Factory::new()?;
+        let fonts = Fonts::new(&factory, config.appearance.font_scale)?;
+        let audio = sys::Audio::new()
+            .inspect_err(|e| log::warn!("audio unavailable: {e}"))
+            .ok();
+        let network_watcher = sys::NetworkWatcher::start()
+            .inspect_err(|e| log::warn!("network status unavailable: {e}"))
+            .ok();
+        let mut bar = Self {
+            hits: Vec::new(),
+            target: None,
+            fonts,
+            factory,
+            volume: audio.as_ref().and_then(sys::Audio::volume),
+            audio,
+            _network_watcher: network_watcher,
+            _power: sys::PowerNotifications::register(window.window().hwnd()),
+            _hook: sys::ForegroundHook::install(),
+            window,
+            config: config.menubar.clone(),
+            appearance: config.appearance.clone(),
+            dark: theme::is_dark(config.appearance.theme),
+            monitor: sys::primary_monitor(),
+            size: (0, 0),
+            app_name: String::new(),
+            clock: String::new(),
+            network: sys::network(),
+            battery: sys::battery(),
+            descriptions: HashMap::new(),
+        };
+        bar.update_foreground();
+        bar.update_clock();
+        bar.apply_backdrop();
+        bar.place();
+        log::info!("menu bar shown");
+        Ok(bar)
+    }
+
+    pub fn apply_config(&mut self, config: &Config) -> Result<(), ShellError> {
+        if config.appearance.font_scale != self.appearance.font_scale {
+            self.fonts = Fonts::new(&self.factory, config.appearance.font_scale)?;
+        }
+        let height_changed = config.menubar.height != self.config.height;
+        self.config = config.menubar.clone();
+        self.appearance = config.appearance.clone();
+        self.dark = theme::is_dark(self.appearance.theme);
+        self.apply_backdrop();
+        self.update_clock();
+        if height_changed {
+            self.place();
+        }
+        self.window.window().invalidate();
+        Ok(())
+    }
+
+    fn apply_backdrop(&self) {
+        self.window
+            .set_backdrop(!self.config.transparent, self.dark);
+    }
+
+    fn scale(&self) -> f32 {
+        self.monitor.dpi as f32 / 96.0
+    }
+
+    fn place(&mut self) {
+        self.monitor = sys::primary_monitor();
+        let height = (self.config.height.max(16) as f32 * self.scale()).round() as i32;
+        let rc = self.window.place(&self.monitor, height);
+        self.size = (
+            (rc.right - rc.left).max(1) as u32,
+            (rc.bottom - rc.top).max(1) as u32,
+        );
+        let dpi = self.monitor.dpi as f32;
+        let resized = self
+            .target
+            .as_ref()
+            .is_some_and(|t| t.resize(self.size.0, self.size.1, dpi).is_ok());
+        if !resized {
+            self.target = None;
+        }
+        self.window.window().invalidate();
+    }
+
+    fn update_foreground(&mut self) {
+        let Some(window) = sys::foreground_window() else {
+            return;
+        };
+        if window.pid == std::process::id() {
+            return;
+        }
+        let description = window.path.as_ref().and_then(|path| {
+            self.descriptions
+                .entry(path.clone())
+                .or_insert_with(|| sys::file_description(path))
+                .clone()
+        });
+        if let Some(name) = app_name(&window, description.as_deref()) {
+            if name != self.app_name {
+                log::info!("foreground app: {name}");
+                self.app_name = name;
+                self.window.window().invalidate();
+            }
+        }
+    }
+
+    fn update_clock(&mut self) {
+        let now = sys::local_time();
+        let (date, time) = clock_patterns(&self.config);
+        let time = sys::format_time(&now, time);
+        self.clock = match date {
+            Some(pattern) => format!("{}  {time}", sys::format_date(&now, pattern)),
+            None => time,
+        };
+        let elapsed = u32::from(now.second) * 1000 + u32::from(now.millis);
+        self.window
+            .window()
+            .set_timer(sys::CLOCK_TIMER, 60_000u32.saturating_sub(elapsed) + 20);
+        self.window.window().invalidate();
+    }
+
+    pub fn handle(&mut self, event: Event, owner: HWND) -> Option<Action> {
+        match event {
+            Event::BarPaint => self.paint(),
+            Event::BarClick { x, y } => return self.click(x, y, owner),
+            Event::BarAppBar { notification, flag } => match notification {
+                ABN_POSCHANGED => self.place(),
+                ABN_FULLSCREENAPP => self.window.set_topmost(!flag),
+                _ => {}
+            },
+            Event::BarDpiChanged | Event::DisplayChanged => self.place(),
+            Event::ThemeChanged => {
+                self.dark = theme::is_dark(self.appearance.theme);
+                self.apply_backdrop();
+                self.window.window().invalidate();
+            }
+            Event::ClockTick => self.update_clock(),
+            Event::PowerChanged => {
+                self.battery = sys::battery();
+                self.window.window().invalidate();
+            }
+            Event::Foreground => self.update_foreground(),
+            Event::NetworkChanged => {
+                self.network = sys::network();
+                self.window.window().invalidate();
+            }
+            Event::VolumeChanged => {
+                self.volume = self.audio.as_ref().and_then(sys::Audio::volume);
+                self.window.window().invalidate();
+            }
+            Event::AudioDeviceChanged => {
+                if let Some(audio) = &mut self.audio {
+                    audio.reconnect();
+                }
+                self.volume = self.audio.as_ref().and_then(sys::Audio::volume);
+                self.window.window().invalidate();
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn layout(&self) -> Vec<(Item, Rect)> {
+        let height = self.config.height as f32;
+        let width = self.size.0 as f32 / self.scale();
+        let row = |left: f32, right: f32| Rect::new(left, 0.0, right, height);
+        let text_width = |format: &TextFormat, text: &str| {
+            self.factory.text_width(format, text) + ITEM_PADDING * 2.0
+        };
+
+        let mut items = vec![(Item::Logo, row(6.0, 6.0 + height + 6.0))];
+        let app_left = items[0].1.right;
+        items.push((
+            Item::App,
+            row(
+                app_left,
+                app_left + text_width(&self.fonts.bold, &self.app_name),
+            ),
+        ));
+
+        let mut right = width - 6.0;
+        let mut push_right = |item: Item, w: f32, items: &mut Vec<(Item, Rect)>| {
+            items.push((item, row(right - w, right)));
+            right -= w;
+        };
+        if self.config.show_clock {
+            push_right(
+                Item::Clock,
+                text_width(&self.fonts.text, &self.clock),
+                &mut items,
+            );
+        }
+        if self.config.show_control_center {
+            push_right(Item::ControlCenter, ICON_WIDTH, &mut items);
+        }
+        if self.config.show_volume && self.volume.is_some() {
+            push_right(Item::Volume, ICON_WIDTH, &mut items);
+        }
+        if let Some(battery) = self.battery.filter(|_| self.config.show_battery) {
+            let label = format!("{}%", battery.percent);
+            push_right(
+                Item::Battery,
+                self.factory.text_width(&self.fonts.text, &label) + 40.0,
+                &mut items,
+            );
+        }
+        if self.config.show_wifi {
+            push_right(Item::Wifi, ICON_WIDTH, &mut items);
+        }
+        items
+    }
+
+    fn paint(&mut self) {
+        if self.target.is_none() {
+            match self.factory.target(
+                self.window.window().hwnd(),
+                self.size.0,
+                self.size.1,
+                self.monitor.dpi as f32,
+            ) {
+                Ok(target) => self.target = Some(target),
+                Err(e) => {
+                    log::error!("failed to create render target: {e}");
+                    return;
+                }
+            }
+        }
+        let palette = Palette::new(
+            self.dark,
+            self.config.transparent,
+            self.appearance.tint_opacity,
+        );
+        let items = self.layout();
+        let Some(target) = &self.target else { return };
+        let result = target.draw(&self.factory, palette.background, |canvas| {
+            for (item, rect) in &items {
+                self.draw_item(canvas, *item, *rect, &palette);
+            }
+        });
+        self.hits = items;
+        match result {
+            Ok(()) => {}
+            Err(DrawError::Recreate) => {
+                self.target = None;
+                self.window.window().invalidate();
+            }
+            Err(DrawError::Other(e)) => log::error!("menu bar draw failed: {e}"),
+        }
+    }
+
+    fn draw_item(&self, canvas: &Canvas, item: Item, rect: Rect, palette: &Palette) {
+        let (cx, cy) = rect.center();
+        match item {
+            Item::Logo => {
+                let s = rect.bottom * 0.4;
+                canvas.polyline(
+                    &[
+                        (cx - s * 0.45, cy - s * 0.4),
+                        (cx, cy + s * 0.45),
+                        (cx + s * 0.45, cy - s * 0.4),
+                    ],
+                    2.0,
+                    palette.text,
+                );
+            }
+            Item::App => canvas.text(&self.fonts.bold, &self.app_name, rect, palette.text),
+            Item::Clock => canvas.text(&self.fonts.text, &self.clock, rect, palette.text),
+            Item::Wifi => {
+                let (glyph, online) = wifi_glyph(self.network);
+                let alpha = if online { 1.0 } else { 0.35 };
+                canvas.text(
+                    &self.fonts.icons,
+                    glyph,
+                    rect,
+                    palette.text.with_alpha(alpha),
+                );
+            }
+            Item::Volume => {
+                if let Some(volume) = self.volume {
+                    canvas.text(&self.fonts.icons, volume_glyph(volume), rect, palette.text);
+                }
+            }
+            Item::Battery => {
+                if let Some(battery) = self.battery {
+                    self.draw_battery(canvas, rect, battery, palette);
+                }
+            }
+            Item::ControlCenter => {
+                let color = palette.text;
+                for (dy, knob_dx) in [(-3.5, 3.5), (3.5, -3.5)] {
+                    let pill = Rect::new(cx - 7.0, cy + dy - 2.5, cx + 7.0, cy + dy + 2.5);
+                    canvas.stroke_rounded_rect(pill, 2.5, 1.2, color);
+                    canvas.fill_circle(cx + knob_dx, cy + dy, 2.0, color);
+                }
+            }
+        }
+    }
+
+    fn draw_battery(&self, canvas: &Canvas, rect: Rect, battery: sys::Battery, palette: &Palette) {
+        let label = format!("{}%", battery.percent);
+        let body_right = rect.right - ITEM_PADDING - 2.0;
+        let body = Rect::new(
+            body_right - 22.0,
+            rect.center().1 - 5.5,
+            body_right,
+            rect.center().1 + 5.5,
+        );
+        canvas.text(
+            &self.fonts.text,
+            &label,
+            Rect::new(rect.left, rect.top, body.left - 2.0, rect.bottom),
+            palette.text,
+        );
+        canvas.stroke_rounded_rect(body, 3.0, 1.0, palette.text.with_alpha(0.6));
+        canvas.fill_rounded_rect(
+            Rect::new(
+                body.right + 1.0,
+                body.top + 3.5,
+                body.right + 2.5,
+                body.bottom - 3.5,
+            ),
+            0.75,
+            palette.text.with_alpha(0.6),
+        );
+        let fill = match battery {
+            _ if battery.charging => palette.charging,
+            _ if battery.percent <= 20 => palette.warning,
+            _ => palette.text,
+        };
+        let inner = Rect::new(
+            body.left + 2.0,
+            body.top + 2.0,
+            body.right - 2.0,
+            body.bottom - 2.0,
+        );
+        let level = f32::from(battery.percent.max(5)) / 100.0;
+        canvas.fill_rounded_rect(
+            Rect::new(
+                inner.left,
+                inner.top,
+                inner.left + inner.width() * level,
+                inner.bottom,
+            ),
+            1.5,
+            fill,
+        );
+    }
+
+    fn click(&mut self, x: i32, y: i32, owner: HWND) -> Option<Action> {
+        let scale = self.scale();
+        let (x, y) = (x as f32 / scale, y as f32 / scale);
+        let (item, rect) = *self.hits.iter().find(|(_, r)| r.contains(x, y))?;
+        match item {
+            Item::Logo => {
+                let screen_x = self.monitor.left + (rect.left * scale) as i32;
+                let screen_y = self.monitor.top + self.size.1 as i32;
+                return self.logo_menu(owner, screen_x, screen_y);
+            }
+            Item::Clock => sys::press_win_with('N'),
+            Item::Wifi | Item::Battery | Item::Volume | Item::ControlCenter => {
+                sys::press_win_with('A')
+            }
+            Item::App => {}
+        }
+        None
+    }
+
+    fn logo_menu(&self, owner: HWND, x: i32, y: i32) -> Option<Action> {
+        let action = |id, label| MenuItem::Action {
+            id,
+            label,
+            checked: false,
+        };
+        let items = [
+            action(MENU_ABOUT, "About this PC"),
+            action(MENU_SETTINGS, "Verre Settings..."),
+            MenuItem::Separator,
+            action(MENU_SLEEP, "Sleep"),
+            action(MENU_RESTART, "Restart..."),
+            action(MENU_SHUTDOWN, "Shut Down..."),
+            MenuItem::Separator,
+            action(MENU_LOCK, "Lock Screen"),
+            action(MENU_LOG_OUT, "Log Out..."),
+        ];
+        let choice = sys::popup_menu(owner, x, y, &items, None)
+            .inspect_err(|e| log::error!("logo menu failed: {e}"))
+            .ok()
+            .flatten()?;
+        match choice {
+            MENU_ABOUT => sys::shell_open("ms-settings:about"),
+            MENU_SETTINGS => return Some(Action::OpenSettings),
+            MENU_SLEEP => {
+                if !sys::sleep() {
+                    log::error!("sleep request failed");
+                }
+            }
+            MENU_RESTART if sys::confirm(owner, "Restart the computer now?") => {
+                run_shutdown(&["/r", "/t", "0"]);
+            }
+            MENU_SHUTDOWN if sys::confirm(owner, "Shut down the computer now?") => {
+                run_shutdown(&["/s", "/hybrid", "/t", "0"]);
+            }
+            MENU_LOCK => {
+                if let Err(e) = sys::lock() {
+                    log::error!("lock failed: {e}");
+                }
+            }
+            MENU_LOG_OUT if sys::confirm(owner, "Log out now?") => {
+                if let Err(e) = sys::log_out() {
+                    log::error!("log out failed: {e}");
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
+fn run_shutdown(args: &[&str]) {
+    if let Err(e) = Command::new("shutdown.exe").args(args).spawn() {
+        log::error!("shutdown.exe failed: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn window(class: &str, path: &str, title: &str) -> sys::ForegroundWindow {
+        sys::ForegroundWindow {
+            pid: 1,
+            class: class.into(),
+            title: title.into(),
+            path: Some(path.into()),
+        }
+    }
+
+    #[test]
+    fn app_name_prefers_description() {
+        let w = window("Notepad", r"C:\Windows\notepad.exe", "Untitled");
+        assert_eq!(app_name(&w, Some("Notepad")).as_deref(), Some("Notepad"));
+        assert_eq!(app_name(&w, None).as_deref(), Some("notepad"));
+    }
+
+    #[test]
+    fn app_name_special_windows() {
+        let desktop = window("Progman", r"C:\Windows\explorer.exe", "");
+        assert_eq!(app_name(&desktop, None).as_deref(), Some("Desktop"));
+        let taskbar = window("Shell_TrayWnd", r"C:\Windows\explorer.exe", "");
+        assert_eq!(app_name(&taskbar, None), None);
+        let uwp = window(
+            "ApplicationFrameWindow",
+            r"C:\Windows\System32\ApplicationFrameHost.exe",
+            "Calculator",
+        );
+        assert_eq!(
+            app_name(&uwp, Some("Application Frame Host")).as_deref(),
+            Some("Calculator")
+        );
+    }
+
+    #[test]
+    fn clock_patterns_follow_config() {
+        let mut config = MenuBarConfig::default();
+        assert_eq!(clock_patterns(&config), (Some("ddd"), "HH:mm"));
+        config.show_date = true;
+        config.clock_24h = false;
+        assert_eq!(clock_patterns(&config), (Some("ddd d MMM"), "h:mm tt"));
+        config.show_weekday = false;
+        config.show_date = false;
+        assert_eq!(clock_patterns(&config).0, None);
+    }
+}

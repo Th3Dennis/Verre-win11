@@ -1,11 +1,14 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::OnceLock;
 
 use verre_core::ipc::Message;
 use windows::core::{Error, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::POWERBROADCAST_SETTING;
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, GetSystemMetricsForDpi, SetProcessDpiAwarenessContext,
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -13,13 +16,22 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Shell::NIN_SELECT;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
-    IsIconic, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
-    SetForegroundWindow, ShowWindow, TranslateMessage, MSG, SM_CXSMICON, SW_RESTORE, WM_APP,
-    WM_CLOSE, WM_CONTEXTMENU, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    IsIconic, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    RegisterWindowMessageW, SetForegroundWindow, SetTimer, ShowWindow, TranslateMessage, HTCLIENT,
+    IDC_ARROW, MA_NOACTIVATE, MSG, PBT_POWERSETTINGCHANGE, SM_CXSMICON, SW_RESTORE,
+    WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_POWERBROADCAST,
+    WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 pub const TRAY_CALLBACK: u32 = WM_APP + 1;
+pub const APPBAR_CALLBACK: u32 = WM_APP + 2;
+const NETWORK_CHANGED: u32 = WM_APP + 3;
+const VOLUME_CHANGED: u32 = WM_APP + 4;
+const AUDIO_DEVICE_CHANGED: u32 = WM_APP + 5;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
+pub const CLOCK_TIMER: usize = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
@@ -27,6 +39,18 @@ pub enum Event {
     TaskbarCreated,
     TrayOpen,
     TrayMenu { x: i32, y: i32 },
+    BarPaint,
+    BarClick { x: i32, y: i32 },
+    BarAppBar { notification: u32, flag: bool },
+    BarDpiChanged,
+    DisplayChanged,
+    ThemeChanged,
+    ClockTick,
+    PowerChanged,
+    Foreground,
+    NetworkChanged,
+    VolumeChanged,
+    AudioDeviceChanged,
 }
 
 struct Registered {
@@ -35,9 +59,19 @@ struct Registered {
 }
 
 static REGISTERED: OnceLock<Registered> = OnceLock::new();
+static MAIN_WINDOW: AtomicIsize = AtomicIsize::new(0);
 
 thread_local! {
     static EVENTS: RefCell<VecDeque<Event>> = RefCell::default();
+}
+
+pub fn push_event(event: Event) {
+    EVENTS.with_borrow_mut(|events| {
+        if event == Event::BarPaint && events.contains(&event) {
+            return;
+        }
+        events.push_back(event);
+    });
 }
 
 fn register(name: &str) -> u32 {
@@ -52,42 +86,46 @@ fn registered() -> &'static Registered {
     })
 }
 
-fn low_word_point(value: usize) -> (i32, i32) {
+fn split_point(value: usize) -> (i32, i32) {
     let x = (value & 0xffff) as u16 as i16;
     let y = ((value >> 16) & 0xffff) as u16 as i16;
     (x.into(), y.into())
 }
 
-fn translate(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Event> {
-    if msg == TRAY_CALLBACK {
+fn translate_main(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Event> {
+    match msg {
         // NOTIFYICON_VERSION_4 puts the event in the low word of lparam and the anchor point in wparam
-        return match (lparam.0 & 0xffff) as u32 {
+        TRAY_CALLBACK => match (lparam.0 & 0xffff) as u32 {
             NIN_SELECT | NIN_KEYSELECT => Some(Event::TrayOpen),
             WM_CONTEXTMENU => {
-                let (x, y) = low_word_point(wparam.0);
+                let (x, y) = split_point(wparam.0);
                 Some(Event::TrayMenu { x, y })
             }
             _ => None,
-        };
+        },
+        NETWORK_CHANGED => Some(Event::NetworkChanged),
+        VOLUME_CHANGED => Some(Event::VolumeChanged),
+        AUDIO_DEVICE_CHANGED => Some(Event::AudioDeviceChanged),
+        WM_CLOSE => Some(Event::Ipc(Message::Quit)),
+        0 => None,
+        _ => {
+            let registered = registered();
+            if msg == registered.taskbar_created {
+                return Some(Event::TaskbarCreated);
+            }
+            registered
+                .ipc
+                .iter()
+                .find(|(id, _)| *id == msg)
+                .map(|(_, message)| Event::Ipc(*message))
+        }
     }
-    if msg == WM_CLOSE {
-        return Some(Event::Ipc(Message::Quit));
-    }
-    let registered = registered();
-    if msg != 0 && msg == registered.taskbar_created {
-        return Some(Event::TaskbarCreated);
-    }
-    registered
-        .ipc
-        .iter()
-        .find(|(id, _)| *id != 0 && *id == msg)
-        .map(|(_, message)| Event::Ipc(*message))
 }
 
-extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    match translate(msg, wparam, lparam) {
+extern "system" fn main_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match translate_main(msg, wparam, lparam) {
         Some(event) => {
-            EVENTS.with_borrow_mut(|events| events.push_back(event));
+            push_event(event);
             LRESULT(0)
         }
         // SAFETY: forwards the unmodified message to the default handler.
@@ -95,8 +133,134 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
     }
 }
 
+fn is_theme_change(lparam: LPARAM) -> bool {
+    if lparam.0 == 0 {
+        return false;
+    }
+    // SAFETY: WM_SETTINGCHANGE passes a null terminated string or null in lparam.
+    let name = unsafe { PCWSTR(lparam.0 as *const u16).to_string() };
+    name.is_ok_and(|n| n == "ImmersiveColorSet")
+}
+
+fn is_power_setting(lparam: LPARAM) -> bool {
+    lparam.0 != 0 && {
+        // SAFETY: PBT_POWERSETTINGCHANGE passes a POWERBROADCAST_SETTING in lparam.
+        let setting = unsafe { &*(lparam.0 as *const POWERBROADCAST_SETTING) };
+        setting.DataLength > 0
+    }
+}
+
+extern "system" fn bar_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let event = match msg {
+        WM_NCCALCSIZE if wparam.0 != 0 => return LRESULT(0),
+        WM_NCHITTEST => return LRESULT(HTCLIENT as isize),
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_PAINT => {
+            // SAFETY: validating our own window, painting happens after dispatch.
+            let _ = unsafe { ValidateRect(Some(hwnd), None) };
+            Some(Event::BarPaint)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = split_point(lparam.0 as usize);
+            Some(Event::BarClick { x, y })
+        }
+        APPBAR_CALLBACK => Some(Event::BarAppBar {
+            notification: wparam.0 as u32,
+            flag: lparam.0 != 0,
+        }),
+        WM_DPICHANGED => Some(Event::BarDpiChanged),
+        WM_DISPLAYCHANGE => Some(Event::DisplayChanged),
+        WM_SETTINGCHANGE if is_theme_change(lparam) => Some(Event::ThemeChanged),
+        WM_TIMER if wparam.0 == CLOCK_TIMER => Some(Event::ClockTick),
+        WM_TIMECHANGE => Some(Event::ClockTick),
+        WM_POWERBROADCAST if wparam.0 as u32 == PBT_POWERSETTINGCHANGE => {
+            is_power_setting(lparam).then_some(Event::PowerChanged)
+        }
+        _ => None,
+    };
+    if let Some(event) = event {
+        push_event(event);
+        if msg == WM_POWERBROADCAST {
+            return LRESULT(1);
+        }
+        if msg != WM_SETTINGCHANGE && msg != WM_DISPLAYCHANGE && msg != WM_TIMECHANGE {
+            return LRESULT(0);
+        }
+    }
+    // SAFETY: forwards the unmodified message to the default handler.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+type WndProc = extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
+
+fn create(class: &str, wndproc: WndProc, ex_style: WINDOW_EX_STYLE) -> Result<HWND> {
+    let class = HSTRING::from(class);
+    // SAFETY: the class name outlives both calls and wndproc matches the WNDPROC signature.
+    unsafe {
+        let instance = GetModuleHandleW(None)?.into();
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(wndproc),
+            hInstance: instance,
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            lpszClassName: PCWSTR(class.as_ptr()),
+            ..Default::default()
+        };
+        if RegisterClassExW(&wc) == 0 {
+            return Err(Error::from_thread());
+        }
+        CreateWindowExW(
+            ex_style,
+            &class,
+            &class,
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(instance),
+            None,
+        )
+    }
+}
+
+pub struct OwnedWindow(HWND);
+
+impl OwnedWindow {
+    pub fn hwnd(&self) -> HWND {
+        self.0
+    }
+
+    pub fn dpi(&self) -> u32 {
+        // SAFETY: the window handle is owned by self and still alive.
+        unsafe { GetDpiForWindow(self.0) }
+    }
+
+    pub fn invalidate(&self) {
+        // SAFETY: the window handle is owned by self and still alive.
+        let _ = unsafe { InvalidateRect(Some(self.0), None, false) };
+    }
+
+    pub fn set_timer(&self, id: usize, ms: u32) {
+        // SAFETY: the timer is bound to our own window and killed on drop.
+        unsafe { SetTimer(Some(self.0), id, ms, None) };
+    }
+}
+
+impl Drop for OwnedWindow {
+    fn drop(&mut self) {
+        // SAFETY: the window was created by this thread and is destroyed once.
+        unsafe {
+            let _ = KillTimer(Some(self.0), CLOCK_TIMER);
+            let _ = DestroyWindow(self.0);
+        }
+    }
+}
+
 // Hidden top level window: unlike a message only window it receives TaskbarCreated and can own popup menus
-pub struct MessageWindow(HWND);
+pub struct MessageWindow(OwnedWindow);
 
 impl MessageWindow {
     pub fn create(class: &str) -> Result<Self> {
@@ -104,53 +268,54 @@ impl MessageWindow {
         // SAFETY: setting the awareness of our own process before any window exists.
         let _ =
             unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-        let class = HSTRING::from(class);
-        // SAFETY: the class name outlives both calls and wndproc matches the WNDPROC signature.
-        unsafe {
-            let instance = GetModuleHandleW(None)?.into();
-            let wc = WNDCLASSEXW {
-                cbSize: size_of::<WNDCLASSEXW>() as u32,
-                lpfnWndProc: Some(wndproc),
-                hInstance: instance,
-                lpszClassName: PCWSTR(class.as_ptr()),
-                ..Default::default()
-            };
-            if RegisterClassExW(&wc) == 0 {
-                return Err(Error::from_thread());
-            }
-            let hwnd = CreateWindowExW(
-                WS_EX_TOOLWINDOW,
-                &class,
-                &class,
-                WS_POPUP,
-                0,
-                0,
-                0,
-                0,
-                None,
-                None,
-                Some(instance),
-                None,
-            )?;
-            Ok(Self(hwnd))
-        }
+        let hwnd = create(class, main_wndproc, WS_EX_TOOLWINDOW)?;
+        MAIN_WINDOW.store(hwnd.0 as isize, Ordering::Release);
+        Ok(Self(OwnedWindow(hwnd)))
     }
 
     pub fn hwnd(&self) -> HWND {
-        self.0
+        self.0.hwnd()
     }
 
     pub fn small_icon_size(&self) -> u32 {
         // SAFETY: the window handle is owned by self and still alive.
-        unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForWindow(self.0)) as u32 }
+        unsafe { GetSystemMetricsForDpi(SM_CXSMICON, self.0.dpi()) as u32 }
     }
 }
 
 impl Drop for MessageWindow {
     fn drop(&mut self) {
-        // SAFETY: the window was created by this thread and is destroyed once.
-        let _ = unsafe { DestroyWindow(self.0) };
+        MAIN_WINDOW.store(0, Ordering::Release);
     }
+}
+
+pub fn create_bar_window(class: &str) -> Result<OwnedWindow> {
+    create(
+        class,
+        bar_wndproc,
+        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+    )
+    .map(OwnedWindow)
+}
+
+fn post_to_main(msg: u32) {
+    let hwnd = MAIN_WINDOW.load(Ordering::Acquire);
+    if hwnd != 0 {
+        // SAFETY: posting a parameterless private message, safe from any thread.
+        let _ = unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+pub fn notify_network_changed() {
+    post_to_main(NETWORK_CHANGED);
+}
+
+pub fn notify_volume_changed() {
+    post_to_main(VOLUME_CHANGED);
+}
+
+pub fn notify_audio_device_changed() {
+    post_to_main(AUDIO_DEVICE_CHANGED);
 }
 
 pub fn pump() -> bool {

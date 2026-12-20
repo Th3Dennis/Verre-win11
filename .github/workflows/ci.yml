@@ -44,12 +44,37 @@ jobs:
               [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string cls, string title);
               [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessageW(string name);
               [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+              [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+              [DllImport("user32.dll")] static extern bool SystemParametersInfoW(uint action, uint param, out RECT rect, uint flags);
+              [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd, int cmd);
+              [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+              [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
               public static bool Send(string name) {
                   IntPtr hwnd = FindWindowW("VerreShellMsg", null);
                   return hwnd != IntPtr.Zero && PostMessageW(hwnd, RegisterWindowMessageW(name), IntPtr.Zero, IntPtr.Zero);
               }
+              public static RECT BarRect() {
+                  RECT rect = new RECT();
+                  IntPtr hwnd = FindWindowW("VerreMenuBar", null);
+                  if (hwnd != IntPtr.Zero) GetWindowRect(hwnd, out rect);
+                  return rect;
+              }
+              public static RECT WorkArea() {
+                  RECT rect;
+                  SystemParametersInfoW(0x30, 0, out rect, 0);
+                  return rect;
+              }
           }
           "@
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Save-Screenshot($path, $height) {
+              $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+              $bitmap = New-Object System.Drawing.Bitmap $bounds.Width, $height
+              [System.Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bitmap.Size)
+              $bitmap.Save($path)
+              "Screenshot ${path} (base64 PNG):"
+              [Convert]::ToBase64String([IO.File]::ReadAllBytes($path))
+          }
           function Send-Verre($name) {
               if (-not [Ipc]::Send($name)) { throw "could not post $name to the shell" }
               Start-Sleep -Seconds 1
@@ -72,12 +97,37 @@ jobs:
           Assert-Enabled $true
           Send-Verre "Verre.ConfigChanged"
           if ((Get-Content $log -Raw) -notmatch "config reloaded") { throw "shell did not reload the config" }
+
+          $bar = [Ipc]::BarRect()
+          $work = [Ipc]::WorkArea()
+          "Menu bar: {0},{1} to {2},{3}, work area top {4}" -f $bar.Left, $bar.Top, $bar.Right, $bar.Bottom, $work.Top
+          if ($bar.Bottom -le $bar.Top) { throw "menu bar window missing" }
+          if ($work.Top -lt $bar.Bottom) { throw "work area does not start below the menu bar" }
+
+          $notepad = Start-Process notepad -PassThru
+          Start-Sleep -Seconds 2
+          $notepad.Refresh()
+          [Ipc]::ShowWindow($notepad.MainWindowHandle, 3) | Out-Null
+          [Ipc]::SetForegroundWindow($notepad.MainWindowHandle) | Out-Null
+          Start-Sleep -Seconds 1
+          if ((Get-Content $log -Raw) -notmatch "foreground app: Notepad") { throw "menu bar did not pick up the foreground app" }
+          Save-Screenshot "$PWD\menubar.png" 160
+
           $shell.Refresh()
+          $cpu = $shell.TotalProcessorTime.TotalSeconds
+          Start-Sleep -Seconds 10
+          $shell.Refresh()
+          $idle = $shell.TotalProcessorTime.TotalSeconds - $cpu
           "Shell working set: {0:N1} MB" -f ($shell.WorkingSet64 / 1MB)
-          "Shell CPU time: {0:N3} s" -f $shell.TotalProcessorTime.TotalSeconds
+          "Shell CPU time over 10 s idle: {0:N3} s" -f $idle
+          if ($idle -gt 0.1) { throw "shell is not idle" }
+          Stop-Process -Id $notepad.Id
+
           Send-Verre "Verre.Quit"
           if (-not $shell.WaitForExit(5000)) { throw "shell did not quit" }
           if ($shell.ExitCode -ne 0) { throw "shell exited with $($shell.ExitCode)" }
+          Start-Sleep -Seconds 1
+          if ([Ipc]::WorkArea().Top -ne 0) { throw "menu bar space was not released on quit" }
           Get-Content $log
           "Binary size: {0:N0} bytes" -f (Get-Item $exe).Length
       - name: Settings window smoke test
@@ -110,5 +160,5 @@ jobs:
         if: always()
         with:
           name: smoke
-          path: settings.png
+          path: "*.png"
           if-no-files-found: ignore

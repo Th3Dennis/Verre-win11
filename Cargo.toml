@@ -20,6 +20,8 @@ thiserror = "2"
 toml = "1"
 windows = "0.101"
 windows-registry = "0.101"
+windows-numerics = "0.101"
+windows-core = "0.101"
 eframe = { version = "0.38", default-features = false, features = ["glow"] }
 
 [profile.release]

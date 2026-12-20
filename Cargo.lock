@@ -1923,6 +1923,10 @@ dependencies = [
 [[package]]
 name = "verre-render"
 version = "0.1.0"
+dependencies = [
+ "windows",
+ "windows-numerics",
+]
 
 [[package]]
 name = "verre-settings"
@@ -1945,6 +1949,7 @@ dependencies = [
  "verre-core",
  "verre-render",
  "windows",
+ "windows-core",
 ]
 
 [[package]]
