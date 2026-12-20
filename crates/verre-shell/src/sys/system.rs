@@ -48,13 +48,13 @@ pub struct ForegroundWindow {
     pub path: Option<PathBuf>,
 }
 
-fn read_wide(f: impl FnOnce(&mut [u16]) -> i32) -> String {
+pub(super) fn read_wide(f: impl FnOnce(&mut [u16]) -> i32) -> String {
     let mut buf = [0u16; 512];
     let len = f(&mut buf).clamp(0, buf.len() as i32) as usize;
     String::from_utf16_lossy(&buf[..len])
 }
 
-fn process_path(pid: u32) -> Option<PathBuf> {
+pub(super) fn process_path(pid: u32) -> Option<PathBuf> {
     // SAFETY: the handle is closed before returning, the buffer outlives the query.
     unsafe {
         let process: HANDLE = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
@@ -298,7 +298,7 @@ pub fn format_time(time: &LocalTime, pattern: &str) -> String {
     })
 }
 
-fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
+pub(super) fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {

@@ -2,8 +2,8 @@ use windows::core::{Result, HSTRING};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, PostMessageW, SetForegroundWindow,
-    SetMenuDefaultItem, TrackPopupMenu, HMENU, MF_CHECKED, MF_SEPARATOR, MF_STRING, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
+    SetMenuDefaultItem, TrackPopupMenu, HMENU, MF_CHECKED, MF_SEPARATOR, MF_STRING,
+    TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
 };
 
 pub enum MenuItem<'a> {
@@ -30,6 +30,7 @@ pub fn popup_menu(
     y: i32,
     items: &[MenuItem],
     default_id: Option<u32>,
+    above: bool,
 ) -> Result<Option<u32>> {
     // SAFETY: the menu handle is owned by the guard, labels outlive each AppendMenuW call.
     unsafe {
@@ -52,15 +53,11 @@ pub fn popup_menu(
         }
         // The owner must be foreground or the menu does not close when clicking elsewhere
         let _ = SetForegroundWindow(hwnd);
-        let id = TrackPopupMenu(
-            menu.0,
-            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
-            x,
-            y,
-            None,
-            hwnd,
-            None,
-        );
+        let mut flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON;
+        if above {
+            flags |= TPM_BOTTOMALIGN;
+        }
+        let id = TrackPopupMenu(menu.0, flags, x, y, None, hwnd, None);
         let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
         Ok((id.0 > 0).then_some(id.0 as u32))
     }

@@ -1,3 +1,4 @@
+mod dock;
 mod menubar;
 mod sys;
 mod taskbar;
@@ -6,7 +7,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use menubar::{Action, MenuBar};
+use dock::Dock;
+use menubar::MenuBar;
 use sys::{Event, MenuItem};
 use verre_core::config::Config;
 use verre_core::ipc::{self, Message};
@@ -28,6 +30,7 @@ struct Shell {
     config_path: PathBuf,
     config: Config,
     bar: Option<MenuBar>,
+    dock: Option<Dock>,
     taskbar: taskbar::Taskbar,
     tray: sys::Tray,
     window: sys::MessageWindow,
@@ -49,19 +52,50 @@ impl Shell {
                 if !self.tray.show() {
                     log::error!("failed to add tray icon after taskbar restart");
                 }
+                // AppBar registrations die with Explorer, so register both bars again
+                self.bar = None;
+                self.dock = None;
+                self.apply();
             }
             Event::TaskbarShown => self.taskbar.hide_again(),
             Event::TrayOpen => open_settings(),
             Event::TrayMenu { x, y } => self.tray_menu(x, y),
             event => {
-                let action = self
-                    .bar
-                    .as_mut()
-                    .and_then(|bar| bar.handle(event, self.window.hwnd()));
-                if action == Some(Action::OpenSettings) {
-                    open_settings();
+                let owner = self.window.hwnd();
+                let for_dock = matches!(
+                    event,
+                    Event::Dock(_)
+                        | Event::WindowsChanged
+                        | Event::DisplayChanged
+                        | Event::ThemeChanged
+                );
+                let for_bar = !matches!(event, Event::Dock(_) | Event::WindowsChanged);
+                if for_bar {
+                    let action = self.bar.as_mut().and_then(|bar| bar.handle(event, owner));
+                    if action == Some(menubar::Action::OpenSettings) {
+                        open_settings();
+                    }
+                }
+                if for_dock {
+                    match self
+                        .dock
+                        .as_mut()
+                        .and_then(|dock| dock.handle(event, owner))
+                    {
+                        Some(dock::Action::OpenSettings) => open_settings_at(Some("dock")),
+                        Some(dock::Action::SavePinned(pinned)) => self.save_pinned(pinned),
+                        None => {}
+                    }
                 }
             }
+        }
+    }
+
+    fn save_pinned(&mut self, pinned: Vec<verre_core::config::PinnedApp>) {
+        self.reload();
+        self.config.dock.pinned = pinned;
+        if let Err(e) = self.config.save(&self.config_path) {
+            log::error!("failed to save config: {e}");
         }
     }
 
@@ -99,18 +133,28 @@ impl Shell {
             self.taskbar.show();
         }
 
-        if !(enabled && self.config.menubar.enabled) {
-            if self.bar.take().is_some() {
-                log::info!("menu bar hidden");
+        if enabled && self.config.menubar.enabled {
+            let result = match &mut self.bar {
+                Some(bar) => bar.apply_config(&self.config),
+                None => MenuBar::new(&self.config).map(|bar| self.bar = Some(bar)),
+            };
+            if let Err(e) = result {
+                log::error!("menu bar failed: {e}");
             }
-            return;
+        } else if self.bar.take().is_some() {
+            log::info!("menu bar hidden");
         }
-        let result = match &mut self.bar {
-            Some(bar) => bar.apply_config(&self.config),
-            None => MenuBar::new(&self.config).map(|bar| self.bar = Some(bar)),
-        };
-        if let Err(e) = result {
-            log::error!("menu bar failed: {e}");
+
+        if enabled && self.config.dock.enabled {
+            let result = match &mut self.dock {
+                Some(dock) => dock.apply_config(&self.config),
+                None => Dock::new(&self.config).map(|dock| self.dock = Some(dock)),
+            };
+            if let Err(e) = result {
+                log::error!("dock failed: {e}");
+            }
+        } else if self.dock.take().is_some() {
+            log::info!("dock hidden");
         }
     }
 
@@ -139,13 +183,14 @@ impl Shell {
                 checked: false,
             },
         ];
-        let choice = match sys::popup_menu(self.window.hwnd(), x, y, &items, Some(MENU_SETTINGS)) {
-            Ok(choice) => choice,
-            Err(e) => {
-                log::error!("tray menu failed: {e}");
-                return;
-            }
-        };
+        let choice =
+            match sys::popup_menu(self.window.hwnd(), x, y, &items, Some(MENU_SETTINGS), false) {
+                Ok(choice) => choice,
+                Err(e) => {
+                    log::error!("tray menu failed: {e}");
+                    return;
+                }
+            };
         match choice {
             Some(MENU_SETTINGS) => open_settings(),
             Some(MENU_TOGGLE) => self.set_enabled(!self.config.general.enabled),
@@ -162,7 +207,12 @@ fn spawn_self(args: &[&str]) -> io::Result<()> {
 }
 
 fn open_settings() {
-    if let Err(e) = spawn_self(&["--settings"]) {
+    open_settings_at(None);
+}
+
+fn open_settings_at(section: Option<&str>) {
+    let args: Vec<&str> = std::iter::once("--settings").chain(section).collect();
+    if let Err(e) = spawn_self(&args) {
         log::error!("failed to open settings: {e}");
     }
 }
@@ -194,6 +244,7 @@ pub fn run(config_path: &Path, config: Config) -> Result<(), ShellError> {
         config_path: config_path.to_owned(),
         config,
         bar: None,
+        dock: None,
         taskbar: taskbar::Taskbar::default(),
         tray,
         window,

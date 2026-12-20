@@ -50,6 +50,15 @@ jobs:
               [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd, int cmd);
               [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
               [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+              [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
+              [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+              [DllImport("user32.dll")] static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
+              public static void Click(int x, int y) {
+                  SetCursorPos(x, y);
+                  System.Threading.Thread.Sleep(400);
+                  mouse_event(2, 0, 0, 0, UIntPtr.Zero);
+                  mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+              }
               public static bool Activate(IntPtr hwnd) {
                   // A synthetic Alt press lifts the foreground lock for this process
                   keybd_event(0x12, 0, 0, UIntPtr.Zero);
@@ -79,6 +88,12 @@ jobs:
                   if (hwnd != IntPtr.Zero) GetWindowRect(hwnd, out rect);
                   return rect;
               }
+              public static RECT DockRect() {
+                  RECT rect = new RECT();
+                  IntPtr hwnd = FindWindowW("VerreDock", null);
+                  if (hwnd != IntPtr.Zero) GetWindowRect(hwnd, out rect);
+                  return rect;
+              }
               public static RECT WorkArea() {
                   RECT rect;
                   SystemParametersInfoW(0x30, 0, out rect, 0);
@@ -87,10 +102,11 @@ jobs:
           }
           "@
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          function Save-Screenshot($path, $height) {
-              $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-              $bitmap = New-Object System.Drawing.Bitmap $bounds.Width, $height
-              [System.Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bitmap.Size)
+          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          function Save-Screenshot($path, $height, $top = 0) {
+              $bitmap = New-Object System.Drawing.Bitmap $screen.Width, $height
+              $source = New-Object System.Drawing.Point 0, $top
+              [System.Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($source, [System.Drawing.Point]::Empty, $bitmap.Size)
               $bitmap.Save($path)
               "Screenshot ${path} (base64 PNG):"
               [Convert]::ToBase64String([IO.File]::ReadAllBytes($path))
@@ -105,6 +121,7 @@ jobs:
           }
 
           $stateFile = "$env:APPDATA\Verre\taskbar.toml"
+          $originalWork = [Ipc]::WorkArea()
           $original = [Ipc]::TaskbarState()
           "Original taskbar state: $original"
           if (-not [Ipc]::TaskbarVisible()) { throw "taskbar not visible before the test" }
@@ -143,6 +160,16 @@ jobs:
           "Menu bar: {0},{1} to {2},{3}, work area top {4}" -f $bar.Left, $bar.Top, $bar.Right, $bar.Bottom, $work.Top
           if ($bar.Bottom -le $bar.Top) { throw "menu bar window missing" }
           if ($work.Top -lt $bar.Bottom) { throw "work area does not start below the menu bar" }
+          function Assert-Dock {
+              $dock = [Ipc]::DockRect()
+              $work = [Ipc]::WorkArea()
+              Write-Host ("Dock: {0},{1} to {2},{3}, work area bottom {4}, screen bottom {5}" -f $dock.Left, $dock.Top, $dock.Right, $dock.Bottom, $work.Bottom, $screen.Bottom)
+              if ($dock.Right -le $dock.Left) { throw "dock window missing" }
+              if ($dock.Bottom -ne $screen.Bottom) { throw "dock is not at the bottom edge" }
+              if ($work.Bottom -ge $screen.Bottom) { throw "work area does not end above the dock" }
+              $dock
+          }
+          Assert-Dock | Out-Null
 
           $notepad = Start-Process notepad -PassThru
           for ($i = 0; $i -lt 20 -and $notepad.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 250; $notepad.Refresh() }
@@ -152,13 +179,30 @@ jobs:
           Start-Sleep -Seconds 1
           if ((Get-Content $log -Raw) -notmatch "foreground app: Notepad") { throw "menu bar did not pick up the foreground app" }
           Save-Screenshot "$PWD\menubar.png" 160
+          if ((Get-Content $log -Raw) -notmatch "dock running: .*Notepad") { throw "dock did not pick up notepad" }
+
+          # Notepad is the newest running app, so its icon is the last one; at rest it sits 80 px from the right edge
+          $dock = Assert-Dock
+          $iconX = $dock.Right - 80
+          $iconY = $dock.Bottom - 37
+          [Ipc]::Click($iconX, $iconY)
+          Start-Sleep -Seconds 1
+          Save-Screenshot "$PWD\dock.png" 200 ($screen.Bottom - 200)
+          if (-not [Ipc]::IsIconic($notepad.MainWindowHandle)) { throw "clicking the foreground app in the dock did not minimise it" }
+          [Ipc]::Click($iconX, $iconY)
+          Start-Sleep -Seconds 1
+          if ([Ipc]::IsIconic($notepad.MainWindowHandle)) { throw "clicking a minimised app in the dock did not restore it" }
+          [Ipc]::SetCursorPos($screen.Width / 2, $screen.Height / 2) | Out-Null
+          Start-Sleep -Seconds 1
+          Save-Screenshot "$PWD\dock-rest.png" 200 ($screen.Bottom - 200)
+          Save-Screenshot "$PWD\desktop.png" $screen.Height
 
           $shell.Refresh()
           $cpu = $shell.TotalProcessorTime.TotalSeconds
           Start-Sleep -Seconds 10
           $shell.Refresh()
           $idle = $shell.TotalProcessorTime.TotalSeconds - $cpu
-          "Shell working set: {0:N1} MB" -f ($shell.WorkingSet64 / 1MB)
+          "Shell working set: {0:N1} MB, private {1:N1} MB" -f ($shell.WorkingSet64 / 1MB), ($shell.PrivateMemorySize64 / 1MB)
           "Shell CPU time over 10 s idle: {0:N3} s" -f $idle
           if ($idle -gt 0.1) { throw "shell is not idle" }
           Stop-Process -Id $notepad.Id
@@ -170,13 +214,15 @@ jobs:
           for ($i = 0; $i -lt 40 -and -not (Get-Process explorer -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
           Start-Sleep -Seconds 5
           Assert-Taskbar $false
+          Assert-Dock | Out-Null
 
           Send-Verre "Verre.Quit"
           if (-not $shell.WaitForExit(5000)) { throw "shell did not quit" }
           if ($shell.ExitCode -ne 0) { throw "shell exited with $($shell.ExitCode)" }
           Start-Sleep -Seconds 1
           Assert-Taskbar $true
-          if ([Ipc]::WorkArea().Top -ne 0) { throw "menu bar space was not released on quit" }
+          $work = [Ipc]::WorkArea()
+          if ($work.Top -ne $originalWork.Top -or $work.Bottom -ne $originalWork.Bottom) { throw "menu bar or dock space was not released on quit" }
 
           "Hard kill, then --restore"
           $shell = Start-Shell
@@ -225,6 +271,21 @@ jobs:
           [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\settings.png"))
           $settings.Refresh()
           "Settings working set: {0:N1} MB" -f ($settings.WorkingSet64 / 1MB)
+          Stop-Process -Id $settings.Id
+          Wait-Process -Id $settings.Id -Timeout 10 -ErrorAction SilentlyContinue
+          # The single instance mutex can outlive the killed process for a moment
+          Start-Sleep -Seconds 2
+          $settings = Start-Process smoke\verre.exe -ArgumentList "--settings", "dock" -PassThru -RedirectStandardError "$PWD\settings-err.txt"
+          Start-Sleep -Seconds 5
+          [System.Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+          $bitmap.Save("$PWD\settings-dock.png")
+          "Dock screenshot (base64 PNG):"
+          [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\settings-dock.png"))
+          if ($settings.HasExited) {
+              Get-Content "$PWD\settings-err.txt"
+              Get-Content "$env:LOCALAPPDATA\Verre\logs\verre.log" -Tail 20
+              throw "settings with the dock section exited with $($settings.ExitCode)"
+          }
           Stop-Process -Id $settings.Id
       - uses: actions/upload-artifact@v4
         if: always()

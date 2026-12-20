@@ -1,0 +1,458 @@
+use std::collections::HashMap;
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
+use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, SIZE, WPARAM};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
+    BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP,
+};
+use windows::Win32::System::Com::{
+    CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ,
+};
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, VK_LWIN, VK_MENU};
+use windows::Win32::UI::Shell::{
+    IShellItem, IShellItemImageFactory, IShellLinkW, SHCreateItemFromParsingName, ShellExecuteW,
+    ShellLink, SIIGBF_ICONONLY,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DestroyIcon, EnumWindows, FindWindowExW, GetAncestor, GetClassNameW, GetDesktopWindow,
+    GetForegroundWindow, GetIconInfo, GetWindow, GetWindowLongW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, PrivateExtractIconsW,
+    SetForegroundWindow, ShowWindowAsync, CHILDID_SELF, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY,
+    EVENT_OBJECT_HIDE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_UNCLOAKED, GA_PARENT, GA_ROOTOWNER,
+    GWL_EXSTYLE, GW_OWNER, HICON, ICONINFO, OBJID_WINDOW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW,
+};
+
+use super::system::{key, process_path, read_wide};
+use super::window::notify_windows_changed;
+
+const IGNORED_CLASSES: [&str; 5] = [
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "Windows.UI.Core.CoreWindow",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppWindow {
+    pub hwnd: HWND,
+    pub path: PathBuf,
+    pub title: String,
+    pub minimized: bool,
+}
+
+unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    // SAFETY: lparam is the Vec passed by top_level_windows for the duration of EnumWindows.
+    let windows = unsafe { &mut *(lparam.0 as *mut Vec<HWND>) };
+    windows.push(hwnd);
+    true.into()
+}
+
+fn top_level_windows() -> Vec<HWND> {
+    let mut windows = Vec::new();
+    // SAFETY: the callback only pushes into the Vec, which outlives the call.
+    let _ = unsafe {
+        EnumWindows(
+            Some(collect),
+            LPARAM(&mut windows as *mut Vec<HWND> as isize),
+        )
+    };
+    windows
+}
+
+fn window_pid(hwnd: HWND) -> u32 {
+    let mut pid = 0;
+    // SAFETY: pid is a valid out pointer.
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    pid
+}
+
+fn is_cloaked(hwnd: HWND) -> bool {
+    let mut cloaked = 0u32;
+    // SAFETY: cloaked is a u32 as DWMWA_CLOAKED expects.
+    let result = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut _,
+            size_of::<u32>() as u32,
+        )
+    };
+    result.is_ok() && cloaked != 0
+}
+
+fn is_app_window(hwnd: HWND, own_pid: u32) -> bool {
+    // SAFETY: plain queries on a window that may vanish, failures read as false.
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() || GetWindow(hwnd, GW_OWNER).is_ok() {
+            return false;
+        }
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let app = ex & WS_EX_APPWINDOW.0 != 0;
+        if !app && ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0 {
+            return false;
+        }
+    }
+    window_pid(hwnd) != own_pid && !is_cloaked(hwnd)
+}
+
+// UWP windows belong to ApplicationFrameHost, the app itself owns the hosted CoreWindow
+fn hosted_app_path(hwnd: HWND) -> Option<PathBuf> {
+    // SAFETY: the class name is a static wide string.
+    let core = unsafe {
+        FindWindowExW(
+            Some(hwnd),
+            None,
+            w!("Windows.UI.Core.CoreWindow"),
+            PCWSTR::null(),
+        )
+    }
+    .ok()?;
+    process_path(window_pid(core))
+}
+
+#[derive(Default)]
+pub struct WindowTracker {
+    paths: HashMap<isize, PathBuf>,
+}
+
+impl WindowTracker {
+    // Ordered by z order, the most recently active window first
+    pub fn app_windows(&mut self) -> Vec<AppWindow> {
+        let own_pid = std::process::id();
+        let mut seen = HashMap::new();
+        let windows = top_level_windows()
+            .into_iter()
+            .filter(|hwnd| is_app_window(*hwnd, own_pid))
+            .filter_map(|hwnd| {
+                // SAFETY: buffers are valid, the window may vanish which yields empty strings.
+                let (class, title) = unsafe {
+                    (
+                        read_wide(|buf| GetClassNameW(hwnd, buf)),
+                        read_wide(|buf| GetWindowTextW(hwnd, buf)),
+                    )
+                };
+                if title.is_empty() || IGNORED_CLASSES.contains(&class.as_str()) {
+                    return None;
+                }
+                let path = match self.paths.get(&(hwnd.0 as isize)) {
+                    Some(path) => path.clone(),
+                    None => {
+                        let hosted = (class == "ApplicationFrameWindow")
+                            .then(|| hosted_app_path(hwnd))
+                            .flatten();
+                        let path = hosted.clone().or_else(|| process_path(window_pid(hwnd)))?;
+                        // A suspended UWP app has no CoreWindow yet, so only cache resolved paths
+                        if hosted.is_some() || class != "ApplicationFrameWindow" {
+                            self.paths.insert(hwnd.0 as isize, path.clone());
+                        }
+                        path
+                    }
+                };
+                seen.insert(hwnd.0 as isize, ());
+                Some(AppWindow {
+                    hwnd,
+                    path,
+                    title,
+                    // SAFETY: plain query on a window handle.
+                    minimized: unsafe { IsIconic(hwnd) }.as_bool(),
+                })
+            })
+            .collect();
+        self.paths.retain(|hwnd, _| seen.contains_key(hwnd));
+        windows
+    }
+}
+
+pub fn foreground_root() -> Option<HWND> {
+    // SAFETY: plain queries, a vanished window yields a null handle.
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        let root = GetAncestor(hwnd, GA_ROOTOWNER);
+        let root = if root.is_invalid() { hwnd } else { root };
+        (!root.is_invalid()).then_some(root)
+    }
+}
+
+pub fn activate_window(hwnd: HWND) {
+    // SAFETY: the window may belong to another process, all calls fail harmlessly if it is gone.
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+        }
+        if SetForegroundWindow(hwnd).as_bool() {
+            return;
+        }
+        // A synthetic Alt press lifts the foreground lock for the next SetForegroundWindow
+        SendInput(
+            &[key(VK_MENU, false), key(VK_MENU, true)],
+            size_of::<INPUT>() as i32,
+        );
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+pub fn minimize_window(hwnd: HWND) {
+    // SAFETY: asynchronous so a hung app cannot block the shell.
+    let _ = unsafe { ShowWindowAsync(hwnd, SW_MINIMIZE) };
+}
+
+pub fn close_window(hwnd: HWND) {
+    // SAFETY: WM_CLOSE carries no pointers.
+    let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+}
+
+pub fn open_start() {
+    // SAFETY: a valid slice of keyboard INPUT structs.
+    unsafe {
+        SendInput(
+            &[key(VK_LWIN, false), key(VK_LWIN, true)],
+            size_of::<INPUT>() as i32,
+        )
+    };
+}
+
+pub fn launch(path: &Path, args: Option<&str>) -> bool {
+    let args = args.map(HSTRING::from);
+    let args_ptr = args.as_ref().map_or(PCWSTR::null(), |a| PCWSTR(a.as_ptr()));
+    // SAFETY: all strings outlive the call.
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &HSTRING::from(path.as_os_str()),
+            args_ptr,
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    result.0 as usize > 32
+}
+
+pub fn shortcut_target(path: &Path) -> Option<PathBuf> {
+    let mut buf = [0u16; 1024];
+    // SAFETY: COM is initialised on this thread, buf outlives GetPath.
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        link.cast::<IPersistFile>()
+            .ok()?
+            .Load(&HSTRING::from(path.as_os_str()), STGM_READ)
+            .ok()?;
+        link.GetPath(&mut buf, std::ptr::null_mut(), 0).ok()?;
+    }
+    let len = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+    (len > 0).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..len])))
+}
+
+pub struct Icon {
+    pub bgra: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+// Shell images come premultiplied, but some icons are not, and old ones have no alpha at all
+fn fix_alpha(bgra: &mut [u8]) {
+    let pixels = bgra.as_chunks_mut::<4>().0;
+    if pixels.iter().all(|p| p[3] == 0) {
+        pixels.iter_mut().for_each(|p| p[3] = 255);
+    } else if pixels.iter().any(|p| p[0].max(p[1]).max(p[2]) > p[3]) {
+        for p in pixels {
+            let a = u16::from(p[3]);
+            for c in &mut p[..3] {
+                *c = (u16::from(*c) * a / 255) as u8;
+            }
+        }
+    }
+}
+
+// Copies a bitmap into top down BGRA and deletes it
+fn bitmap_pixels(bitmap: HBITMAP) -> Option<Icon> {
+    // SAFETY: the bitmap is owned by the caller and deleted here, the DC is released before returning.
+    unsafe {
+        let mut info = BITMAP::default();
+        GetObjectW(
+            bitmap.into(),
+            size_of::<BITMAP>() as i32,
+            Some(&mut info as *mut BITMAP as *mut _),
+        );
+        let (width, height) = (info.bmWidth, info.bmHeight.abs());
+        let mut header = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bgra = vec![0u8; (width.max(0) * height * 4) as usize];
+        let dc = CreateCompatibleDC(None);
+        let rows = GetDIBits(
+            dc,
+            bitmap,
+            0,
+            height as u32,
+            Some(bgra.as_mut_ptr().cast()),
+            &mut header,
+            DIB_RGB_COLORS,
+        );
+        let _ = DeleteDC(dc);
+        let _ = DeleteObject(bitmap.into());
+        if rows != height || width <= 0 {
+            return None;
+        }
+        fix_alpha(&mut bgra);
+        Some(Icon {
+            bgra,
+            width: width as u32,
+            height: height as u32,
+        })
+    }
+}
+
+// Reads the icon straight from the exe resources, which keeps the heavy shell namespace DLLs out of the process
+fn exe_icon(path: &Path, size: u32) -> Option<Icon> {
+    let mut name = [0u16; 260];
+    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if wide.len() >= name.len() {
+        return None;
+    }
+    name[..wide.len()].copy_from_slice(&wide);
+    let mut icons = [HICON::default()];
+    // SAFETY: name is null terminated, the icon and its bitmaps are released before returning.
+    unsafe {
+        let count = PrivateExtractIconsW(
+            &name,
+            0,
+            size as i32,
+            size as i32,
+            Some(&mut icons),
+            None,
+            0,
+        );
+        if count == 0 || count == u32::MAX || icons[0].is_invalid() {
+            return None;
+        }
+        let mut info = ICONINFO::default();
+        let result = GetIconInfo(icons[0], &mut info);
+        let _ = DestroyIcon(icons[0]);
+        result.ok()?;
+        if !info.hbmMask.is_invalid() {
+            let _ = DeleteObject(info.hbmMask.into());
+        }
+        bitmap_pixels(info.hbmColor)
+    }
+}
+
+fn shell_icon(path: &Path, size: u32) -> Option<Icon> {
+    let size = size as i32;
+    // SAFETY: COM is initialised on this thread, the returned bitmap is consumed by bitmap_pixels.
+    unsafe {
+        let item: IShellItem =
+            SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None).ok()?;
+        let factory: IShellItemImageFactory = item.cast().ok()?;
+        let bitmap = factory
+            .GetImage(SIZE { cx: size, cy: size }, SIIGBF_ICONONLY)
+            .ok()?;
+        bitmap_pixels(bitmap)
+    }
+}
+
+pub fn icon(path: &Path, size: u32) -> Option<Icon> {
+    let exe = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+    exe.then(|| exe_icon(path, size))
+        .flatten()
+        .or_else(|| shell_icon(path, size))
+}
+
+unsafe extern "system" fn windows_callback(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    object: i32,
+    child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if object != OBJID_WINDOW.0 || child != CHILDID_SELF as i32 {
+        return;
+    }
+    // A destroyed window can no longer be asked for its parent
+    // SAFETY: plain queries on a window handle that may be gone.
+    let top_level = event == EVENT_OBJECT_DESTROY
+        || unsafe { GetAncestor(hwnd, GA_PARENT) == GetDesktopWindow() };
+    if top_level {
+        notify_windows_changed();
+    }
+}
+
+pub struct WindowHooks(Vec<HWINEVENTHOOK>);
+
+impl WindowHooks {
+    pub fn install() -> Self {
+        let ranges = [
+            (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE),
+            (EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE),
+            (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
+        ];
+        Self(
+            ranges
+                .into_iter()
+                .map(|(min, max)| {
+                    // SAFETY: out of context hooks delivered on this thread's message loop.
+                    unsafe {
+                        SetWinEventHook(
+                            min,
+                            max,
+                            None,
+                            Some(windows_callback),
+                            0,
+                            0,
+                            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                        )
+                    }
+                })
+                .collect(),
+        )
+    }
+}
+
+impl Drop for WindowHooks {
+    fn drop(&mut self) {
+        for hook in &self.0 {
+            // SAFETY: removes a hook installed in install.
+            let _ = unsafe { UnhookWinEvent(*hook) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fix_alpha_handles_opaque_and_straight_alpha() {
+        let mut opaque = vec![10, 20, 30, 0, 40, 50, 60, 0];
+        fix_alpha(&mut opaque);
+        assert_eq!(opaque, vec![10, 20, 30, 255, 40, 50, 60, 255]);
+
+        let mut straight = vec![200, 100, 50, 128];
+        fix_alpha(&mut straight);
+        assert_eq!(straight, vec![100, 50, 25, 128]);
+
+        let mut premultiplied = vec![100, 50, 25, 128];
+        fix_alpha(&mut premultiplied);
+        assert_eq!(premultiplied, vec![100, 50, 25, 128]);
+    }
+}

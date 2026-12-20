@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### M4: Dock
+
+- Dock at the bottom of the primary display: Start button, pinned apps (`.exe` or `.lnk`, optional arguments, `%VAR%` expansion), then running apps that are not pinned after a separator.
+- Running indicator dots. Windows are grouped by process path; UWP apps are resolved through their hosted `CoreWindow`, shortcuts through their target.
+- Window list kept current by WinEvent hooks (show, hide, destroy, name change, cloak), no polling.
+- Icons from `IShellItemImageFactory`, cached in memory by path at the largest magnified size.
+- Left click launches, activates, or minimises the app in front (configurable to cycle its windows instead). Right click menu with the window list, Open, Keep in Dock or Remove from Dock, and Quit (`WM_CLOSE` to every window).
+- Drag pinned icons to reorder them, or out of the dock to remove them. Changes are written to the config.
+- Magnification with a cosine falloff, app name label on hover, auto hide with reveal at the bottom edge. Animations run on a timer only while something moves and are skipped with reduce motion.
+- Reserves its height as a bottom AppBar unless auto hidden. Menu bar and dock register again after an Explorer restart.
+- Dock section in settings, including pinning by path or by dropping files on the window.
+- Default pins: File Explorer and Microsoft Edge.
+
 ### M3: Taskbar hiding and crash safety
 
 - The Windows taskbar (primary and secondary) is set to auto hide and hidden while the skin is enabled, and restored exactly when it is disabled or the shell quits.

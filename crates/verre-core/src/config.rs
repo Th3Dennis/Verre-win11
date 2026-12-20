@@ -126,7 +126,16 @@ impl Default for Dock {
             magnification_strength: 1.5,
             auto_hide: false,
             foreground_click: ClickAction::Minimize,
-            pinned: Vec::new(),
+            pinned: [
+                r"%WINDIR%\explorer.exe",
+                r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe",
+            ]
+            .into_iter()
+            .map(|path| PinnedApp {
+                path: path.into(),
+                args: None,
+            })
+            .collect(),
         }
     }
 }

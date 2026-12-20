@@ -303,7 +303,7 @@ Each milestone ends with a working build, updated docs and the acceptance checks
 | M1 Settings + tray + autostart | done |
 | M2 Menu bar | done |
 | M3 Taskbar hiding + crash safety | done |
-| M4 Dock | open |
+| M4 Dock | done |
 | M5 Control Centre | open |
 | M6 Appearance and polish | open |
 | M7 Multi monitor | open |

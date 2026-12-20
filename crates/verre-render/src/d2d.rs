@@ -1,14 +1,16 @@
 use windows::core::{Result, HSTRING};
-use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HWND};
+use windows::Win32::Foundation::{COLORREF, D2DERR_RECREATE_TARGET, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN,
     D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
-    D2D1_CAP_STYLE_ROUND, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LINE_JOIN_ROUND,
-    D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT,
+    D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1Factory, ID2D1HwndRenderTarget,
+    ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_CAP_STYLE_ROUND,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LINE_JOIN_ROUND, D2D1_PRESENT_OPTIONS_NONE,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT,
     D2D1_STROKE_STYLE_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::DirectWrite::{
@@ -19,6 +21,12 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, AC_SRC_ALPHA,
+    AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC,
+    HGDIOBJ,
+};
+use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
 use windows_numerics::Vector2;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -125,7 +133,23 @@ pub struct Factory {
     round: ID2D1StrokeStyle,
 }
 
+thread_local! {
+    static SHARED: std::cell::RefCell<std::rc::Weak<Factory>> = Default::default();
+}
+
 impl Factory {
+    // One factory per thread while anyone holds it, so the menu bar and dock share their caches
+    pub fn shared() -> Result<std::rc::Rc<Self>> {
+        SHARED.with_borrow_mut(|shared| {
+            if let Some(factory) = shared.upgrade() {
+                return Ok(factory);
+            }
+            let factory = std::rc::Rc::new(Self::new()?);
+            *shared = std::rc::Rc::downgrade(&factory);
+            Ok(factory)
+        })
+    }
+
     pub fn new() -> Result<Self> {
         let stroke = D2D1_STROKE_STYLE_PROPERTIES {
             startCap: D2D1_CAP_STYLE_ROUND,
@@ -198,15 +222,7 @@ impl Factory {
     }
 
     pub fn target(&self, hwnd: HWND, width: u32, height: u32, dpi: f32) -> Result<Target> {
-        let props = D2D1_RENDER_TARGET_PROPERTIES {
-            pixelFormat: D2D1_PIXEL_FORMAT {
-                format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-            },
-            dpiX: dpi,
-            dpiY: dpi,
-            ..Default::default()
-        };
+        let props = target_properties(dpi);
         let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
             hwnd,
             pixelSize: D2D_SIZE_U { width, height },
@@ -214,16 +230,71 @@ impl Factory {
         };
         // SAFETY: hwnd belongs to the caller and outlives the target.
         unsafe {
-            let rt = self.d2d.CreateHwndRenderTarget(&props, &hwnd_props)?;
-            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            let brush = rt.CreateSolidColorBrush(&Color::TRANSPARENT.d2d(), None)?;
-            Ok(Target { rt, brush })
+            let hwnd_rt = self.d2d.CreateHwndRenderTarget(&props, &hwnd_props)?;
+            Target::new(<&ID2D1RenderTarget>::from(&hwnd_rt).clone(), Some(hwnd_rt))
+        }
+    }
+
+    // Render target backed by a DIB section, presented with UpdateLayeredWindow for per pixel alpha
+    pub fn layered(&self, width: u32, height: u32, dpi: f32) -> Result<LayeredTarget> {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width as i32,
+                biHeight: -(height as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // SAFETY: the DC and bitmap are owned by the returned LayeredTarget and released in its Drop.
+        unsafe {
+            let dc_rt = self.d2d.CreateDCRenderTarget(&target_properties(dpi))?;
+            let target = Target::new(<&ID2D1RenderTarget>::from(&dc_rt).clone(), None)?;
+            let dc = CreateCompatibleDC(None);
+            let mut bits = std::ptr::null_mut();
+            let bitmap = match CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0)
+            {
+                Ok(bitmap) => bitmap,
+                Err(e) => {
+                    let _ = DeleteDC(dc);
+                    return Err(e);
+                }
+            };
+            let old = SelectObject(dc, bitmap.into());
+            Ok(LayeredTarget {
+                target,
+                dc_rt,
+                dc,
+                bitmap,
+                old,
+                width,
+                height,
+            })
         }
     }
 }
 
+// The surfaces are small and redraw rarely, so software rendering keeps Direct3D and GPU drivers out of the process
+fn target_properties(dpi: f32) -> D2D1_RENDER_TARGET_PROPERTIES {
+    D2D1_RENDER_TARGET_PROPERTIES {
+        r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        },
+        dpiX: dpi,
+        dpiY: dpi,
+        ..Default::default()
+    }
+}
+
+pub struct Bitmap(ID2D1Bitmap);
+
 pub struct Target {
-    rt: ID2D1HwndRenderTarget,
+    rt: ID2D1RenderTarget,
+    hwnd: Option<ID2D1HwndRenderTarget>,
     brush: ID2D1SolidColorBrush,
 }
 
@@ -234,11 +305,47 @@ pub enum DrawError {
 }
 
 impl Target {
+    fn new(rt: ID2D1RenderTarget, hwnd: Option<ID2D1HwndRenderTarget>) -> Result<Self> {
+        // SAFETY: rt is a freshly created render target owned by the result.
+        unsafe {
+            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let brush = rt.CreateSolidColorBrush(&Color::TRANSPARENT.d2d(), None)?;
+            Ok(Self { rt, hwnd, brush })
+        }
+    }
+
     pub fn resize(&self, width: u32, height: u32, dpi: f32) -> Result<()> {
+        let Some(hwnd) = &self.hwnd else {
+            return Ok(());
+        };
         // SAFETY: the target is alive and owned by self.
         unsafe {
-            self.rt.SetDpi(dpi, dpi);
-            self.rt.Resize(&D2D_SIZE_U { width, height })
+            hwnd.SetDpi(dpi, dpi);
+            hwnd.Resize(&D2D_SIZE_U { width, height })
+        }
+    }
+
+    // Expects premultiplied BGRA rows without padding
+    pub fn bitmap(&self, bgra: &[u8], width: u32, height: u32) -> Result<Bitmap> {
+        assert_eq!(bgra.len(), (width * height * 4) as usize);
+        let props = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        // SAFETY: bgra holds width * height pixels with the given pitch and outlives the call.
+        unsafe {
+            self.rt
+                .CreateBitmap(
+                    D2D_SIZE_U { width, height },
+                    Some(bgra.as_ptr().cast()),
+                    width * 4,
+                    &props,
+                )
+                .map(Bitmap)
         }
     }
 
@@ -342,6 +449,19 @@ impl Canvas<'_> {
         }
     }
 
+    pub fn bitmap(&self, bitmap: &Bitmap, rect: Rect, opacity: f32) {
+        // SAFETY: called between BeginDraw and EndDraw with a bitmap of this target.
+        unsafe {
+            self.target.rt.DrawBitmap(
+                &bitmap.0,
+                Some(&rect.d2d()),
+                opacity,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            )
+        }
+    }
+
     pub fn text(&self, format: &TextFormat, text: &str, rect: Rect, color: Color) {
         // SAFETY: called between BeginDraw and EndDraw, the text outlives the call.
         unsafe {
@@ -353,6 +473,80 @@ impl Canvas<'_> {
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
                 DWRITE_MEASURING_MODE_NATURAL,
             )
+        }
+    }
+}
+
+pub struct LayeredTarget {
+    target: Target,
+    dc_rt: ID2D1DCRenderTarget,
+    dc: HDC,
+    bitmap: HBITMAP,
+    old: HGDIOBJ,
+    width: u32,
+    height: u32,
+}
+
+impl LayeredTarget {
+    pub fn target(&self) -> &Target {
+        &self.target
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    pub fn draw(
+        &self,
+        factory: &Factory,
+        paint: impl FnOnce(&Canvas),
+    ) -> std::result::Result<(), DrawError> {
+        let rect = RECT {
+            left: 0,
+            top: 0,
+            right: self.width as i32,
+            bottom: self.height as i32,
+        };
+        // SAFETY: the memory DC with its selected DIB lives as long as self.
+        unsafe { self.dc_rt.BindDC(self.dc, &rect) }.map_err(DrawError::Other)?;
+        self.target.draw(factory, Color::TRANSPARENT, paint)
+    }
+
+    pub fn present(&self, hwnd: HWND, x: i32, y: i32) -> Result<()> {
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let size = SIZE {
+            cx: self.width as i32,
+            cy: self.height as i32,
+        };
+        // SAFETY: hwnd is a layered window of the caller, the DC holds a premultiplied 32 bit DIB.
+        unsafe {
+            UpdateLayeredWindow(
+                hwnd,
+                None,
+                Some(&POINT { x, y }),
+                Some(&size),
+                Some(self.dc),
+                Some(&POINT::default()),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            )
+        }
+    }
+}
+
+impl Drop for LayeredTarget {
+    fn drop(&mut self) {
+        // SAFETY: restores the original bitmap before deleting the objects created in Factory::layered.
+        unsafe {
+            SelectObject(self.dc, self.old);
+            let _ = DeleteObject(self.bitmap.into());
+            let _ = DeleteDC(self.dc);
         }
     }
 }

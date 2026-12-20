@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::OnceLock;
 
 use verre_core::ipc::Message;
@@ -9,9 +9,13 @@ use windows::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESU
 use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::POWERBROADCAST_SETTING;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, GetSystemMetricsForDpi, SetProcessDpiAwarenessContext,
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows::Win32::UI::Shell::NIN_SELECT;
 use windows::Win32::UI::WindowsAndMessaging::MSGFLT_ALLOW;
@@ -20,9 +24,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetMessageW, IsIconic, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
     RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, ShowWindow,
     TranslateMessage, HTCLIENT, IDC_ARROW, MA_NOACTIVATE, MSG, PBT_POWERSETTINGCHANGE, SM_CXSMICON,
-    SW_RESTORE, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_ENDSESSION, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT,
-    WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    SW_RESTORE, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_CONTEXTMENU,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_POWERBROADCAST, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -33,8 +38,21 @@ const VOLUME_CHANGED: u32 = WM_APP + 4;
 const AUDIO_DEVICE_CHANGED: u32 = WM_APP + 5;
 const FOREGROUND_CHANGED: u32 = WM_APP + 6;
 const TASKBAR_SHOWN: u32 = WM_APP + 7;
+const WINDOWS_CHANGED: u32 = WM_APP + 8;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 pub const CLOCK_TIMER: usize = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockInput {
+    Move { x: i32, y: i32 },
+    Leave,
+    Down { x: i32, y: i32 },
+    Up { x: i32, y: i32 },
+    Menu { x: i32, y: i32 },
+    CaptureLost,
+    Timer(usize),
+    AppBar { notification: u32, flag: bool },
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
@@ -55,6 +73,8 @@ pub enum Event {
     NetworkChanged,
     VolumeChanged,
     AudioDeviceChanged,
+    WindowsChanged,
+    Dock(DockInput),
 }
 
 struct Registered {
@@ -64,6 +84,7 @@ struct Registered {
 
 static REGISTERED: OnceLock<Registered> = OnceLock::new();
 static MAIN_WINDOW: AtomicIsize = AtomicIsize::new(0);
+static WINDOWS_PENDING: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static EVENTS: RefCell<VecDeque<Event>> = RefCell::default();
@@ -71,7 +92,7 @@ thread_local! {
 
 pub fn push_event(event: Event) {
     EVENTS.with_borrow_mut(|events| {
-        if event == Event::BarPaint && events.contains(&event) {
+        if events.contains(&event) {
             return;
         }
         events.push_back(event);
@@ -112,6 +133,10 @@ fn translate_main(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Event> {
         AUDIO_DEVICE_CHANGED => Some(Event::AudioDeviceChanged),
         FOREGROUND_CHANGED => Some(Event::Foreground),
         TASKBAR_SHOWN => Some(Event::TaskbarShown),
+        WINDOWS_CHANGED => {
+            WINDOWS_PENDING.store(false, Ordering::Release);
+            Some(Event::WindowsChanged)
+        }
         WM_CLOSE => Some(Event::Ipc(Message::Quit)),
         // The process may be ended right after this returns, so restore synchronously
         WM_ENDSESSION if wparam.0 != 0 => {
@@ -202,6 +227,66 @@ extern "system" fn bar_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
+extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let point = || split_point(lparam.0 as usize);
+    let input = match msg {
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEMOVE => {
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            // SAFETY: track is a valid TRACKMOUSEEVENT for our own window.
+            let _ = unsafe { TrackMouseEvent(&mut track) };
+            let (x, y) = point();
+            Some(DockInput::Move { x, y })
+        }
+        WM_MOUSELEAVE => Some(DockInput::Leave),
+        WM_LBUTTONDOWN => {
+            // SAFETY: captures the mouse for our own window while a button is down.
+            unsafe { SetCapture(hwnd) };
+            let (x, y) = point();
+            Some(DockInput::Down { x, y })
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = point();
+            push_event(Event::Dock(DockInput::Up { x, y }));
+            // SAFETY: releases the capture taken on button down.
+            let _ = unsafe { ReleaseCapture() };
+            return LRESULT(0);
+        }
+        WM_RBUTTONUP => {
+            let (x, y) = point();
+            Some(DockInput::Menu { x, y })
+        }
+        WM_CAPTURECHANGED => Some(DockInput::CaptureLost),
+        WM_TIMER => Some(DockInput::Timer(wparam.0)),
+        APPBAR_CALLBACK => Some(DockInput::AppBar {
+            notification: wparam.0 as u32,
+            flag: lparam.0 != 0,
+        }),
+        WM_DPICHANGED | WM_DISPLAYCHANGE => {
+            push_event(Event::DisplayChanged);
+            None
+        }
+        WM_SETTINGCHANGE if is_theme_change(lparam) => {
+            push_event(Event::ThemeChanged);
+            None
+        }
+        _ => None,
+    };
+    match input {
+        Some(input) => {
+            push_event(Event::Dock(input));
+            LRESULT(0)
+        }
+        // SAFETY: forwards the unmodified message to the default handler.
+        None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
 // An elevated shell would otherwise never receive these messages from Explorer
 fn allow_from_explorer(hwnd: HWND, msg: u32) {
     // SAFETY: changes the message filter of our own window only.
@@ -267,6 +352,11 @@ impl OwnedWindow {
         // SAFETY: the timer is bound to our own window and killed on drop.
         unsafe { SetTimer(Some(self.0), id, ms, None) };
     }
+
+    pub fn kill_timer(&self, id: usize) {
+        // SAFETY: killing a timer of our own window, unknown ids fail harmlessly.
+        let _ = unsafe { KillTimer(Some(self.0), id) };
+    }
 }
 
 impl Drop for OwnedWindow {
@@ -321,6 +411,16 @@ pub fn create_bar_window(class: &str) -> Result<OwnedWindow> {
     .map(OwnedWindow)
 }
 
+pub fn create_dock_window(class: &str) -> Result<OwnedWindow> {
+    create(
+        class,
+        dock_wndproc,
+        WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+    )
+    .inspect(|hwnd| allow_from_explorer(*hwnd, APPBAR_CALLBACK))
+    .map(OwnedWindow)
+}
+
 fn post_to_main(msg: u32) {
     let hwnd = MAIN_WINDOW.load(Ordering::Acquire);
     if hwnd != 0 {
@@ -344,6 +444,12 @@ pub fn notify_audio_device_changed() {
 // WinEvent callbacks run inside GetMessageW, so a posted message is needed to wake the loop
 pub fn notify_foreground_changed() {
     post_to_main(FOREGROUND_CHANGED);
+}
+
+pub fn notify_windows_changed() {
+    if !WINDOWS_PENDING.swap(true, Ordering::AcqRel) {
+        post_to_main(WINDOWS_CHANGED);
+    }
 }
 
 pub fn notify_taskbar_shown() {

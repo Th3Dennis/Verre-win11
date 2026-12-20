@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;
+use std::rc::Rc;
 
 use verre_core::config::{Appearance, Config, MenuBar as MenuBarConfig};
 use verre_core::theme;
@@ -165,7 +166,7 @@ pub struct MenuBar {
     hits: Vec<(Item, Rect)>,
     target: Option<Target>,
     fonts: Fonts,
-    factory: Factory,
+    factory: Rc<Factory>,
     audio: Option<sys::Audio>,
     _network_watcher: Option<sys::NetworkWatcher>,
     _power: sys::PowerNotifications,
@@ -187,7 +188,7 @@ pub struct MenuBar {
 impl MenuBar {
     pub fn new(config: &Config) -> Result<Self, ShellError> {
         let window = sys::BarWindow::create(BAR_CLASS)?;
-        let factory = Factory::new()?;
+        let factory = Factory::shared()?;
         let fonts = Fonts::new(&factory, config.appearance.font_scale)?;
         let audio = sys::Audio::new()
             .inspect_err(|e| log::warn!("audio unavailable: {e}"))
@@ -570,7 +571,7 @@ impl MenuBar {
             action(MENU_LOCK, "Lock Screen"),
             action(MENU_LOG_OUT, "Log Out..."),
         ];
-        let choice = sys::popup_menu(owner, x, y, &items, None)
+        let choice = sys::popup_menu(owner, x, y, &items, None, false)
             .inspect_err(|e| log::error!("logo menu failed: {e}"))
             .ok()
             .flatten()?;

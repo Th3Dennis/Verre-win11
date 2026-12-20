@@ -9,15 +9,16 @@ use verre_core::{logging, paths};
 #[derive(Debug, PartialEq)]
 enum Mode {
     Shell,
-    Settings,
+    Settings(Option<String>),
     Restore,
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode> {
     let mut mode = Mode::Shell;
-    for arg in args {
+    let mut args = args.into_iter().peekable();
+    while let Some(arg) = args.next() {
         let next = match arg.as_str() {
-            "--settings" => Mode::Settings,
+            "--settings" => Mode::Settings(args.next_if(|a| !a.starts_with("--"))),
             "--restore" => Mode::Restore,
             other => bail!("unknown argument: {other}"),
         };
@@ -39,7 +40,7 @@ fn run() -> Result<()> {
 
     match mode {
         Mode::Shell => verre_shell::run(&config_path, config)?,
-        Mode::Settings => verre_settings::run(config_path, config)?,
+        Mode::Settings(section) => verre_settings::run(config_path, config, section.as_deref())?,
         Mode::Restore => verre_shell::restore()?,
     }
     Ok(())
@@ -67,7 +68,11 @@ mod tests {
     #[test]
     fn parses_modes() {
         assert_eq!(parse(&[]).unwrap(), Mode::Shell);
-        assert_eq!(parse(&["--settings"]).unwrap(), Mode::Settings);
+        assert_eq!(parse(&["--settings"]).unwrap(), Mode::Settings(None));
+        assert_eq!(
+            parse(&["--settings", "dock"]).unwrap(),
+            Mode::Settings(Some("dock".into()))
+        );
         assert_eq!(parse(&["--restore"]).unwrap(), Mode::Restore);
     }
 
@@ -75,5 +80,6 @@ mod tests {
     fn rejects_bad_args() {
         assert!(parse(&["--nope"]).is_err());
         assert!(parse(&["--settings", "--restore"]).is_err());
+        assert!(parse(&["--settings", "dock", "menubar"]).is_err());
     }
 }
