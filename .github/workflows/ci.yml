@@ -339,6 +339,19 @@ jobs:
           if (-not $shell.WaitForExit(5000)) { throw "shell did not quit" }
           Start-Sleep -Seconds 1
           Assert-Taskbar $true
+          function Measure-Shell($label) {
+              $s = Start-Shell
+              Start-Sleep -Seconds 8
+              $s.Refresh()
+              "Fresh shell, {0}: working set {1:N1} MB, private {2:N1} MB" -f $label, ($s.WorkingSet64 / 1MB), ($s.PrivateMemorySize64 / 1MB)
+              Send-Verre "Verre.Quit"
+              if (-not $s.WaitForExit(5000)) { throw "shell did not quit" }
+              Start-Sleep -Seconds 1
+          }
+          (Get-Content $config -Raw) -replace '(\[widgets\]\s+enabled = )true', '${1}false' | Set-Content $config
+          Measure-Shell "widgets off"
+          (Get-Content $config -Raw) -replace '(\[widgets\]\s+enabled = )false', '${1}true' | Set-Content $config
+          Measure-Shell "widgets on"
           Get-Content $log
           "Binary size: {0:N0} bytes" -f (Get-Item $exe).Length
       - name: Settings window smoke test
