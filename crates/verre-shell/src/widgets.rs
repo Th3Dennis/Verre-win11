@@ -400,10 +400,14 @@ impl Painter<'_> {
     }
 
     fn calendar(&self, rect: Rect, first_day: u32) {
+        let exp = std::env::var("VERRE_EXP").unwrap_or_default();
+        if exp == "notext" {
+            return;
+        }
         let p = self.palette;
         let now = sys::local_time();
         let (year, month, today) = now.date();
-        let title = sys::format_date(&LocalTime::on(year, month, 1), "MMMM").to_uppercase();
+        let title = if exp == "nodate" { "DECEMBER".to_owned() } else { sys::format_date(&LocalTime::on(year, month, 1), "MMMM").to_uppercase() };
         let left = rect.left + 14.0;
         self.canvas.text(
             &self.fonts.caption,
@@ -418,7 +422,7 @@ impl Painter<'_> {
         for column in 0..7 {
             // 1 January 2024 was a Monday
             let day = (first_day + column) % 7;
-            let name = sys::format_date(&LocalTime::on(2024, 1, 1 + day), "ddd");
+            let name = if exp == "nodate" { "Mon".to_owned() } else { sys::format_date(&LocalTime::on(2024, 1, 1 + day), "ddd") };
             let initial: String = name.chars().take(1).collect::<String>().to_uppercase();
             let x = grid_left + column as f32 * cell;
             self.canvas.text(
