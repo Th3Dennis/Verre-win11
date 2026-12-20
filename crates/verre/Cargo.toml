@@ -1,0 +1,12 @@
+[package]
+name = "verre"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+log.workspace = true
+verre-core.workspace = true
+verre-settings.workspace = true
+verre-shell.workspace = true

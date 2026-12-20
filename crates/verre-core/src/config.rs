@@ -1,0 +1,312 @@
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use log::LevelFilter;
+use serde::{Deserialize, Serialize};
+
+pub const CURRENT_VERSION: u32 = 1;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("config io error at {path}: {source}")]
+    Io { path: PathBuf, source: io::Error },
+    #[error("failed to serialize config: {0}")]
+    Serialize(#[from] toml::ser::Error),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub version: u32,
+    pub general: General,
+    pub menubar: MenuBar,
+    pub dock: Dock,
+    pub control_center: ControlCenter,
+    pub appearance: Appearance,
+    pub hotkeys: Hotkeys,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            version: CURRENT_VERSION,
+            general: General::default(),
+            menubar: MenuBar::default(),
+            dock: Dock::default(),
+            control_center: ControlCenter::default(),
+            appearance: Appearance::default(),
+            hotkeys: Hotkeys::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct General {
+    pub enabled: bool,
+    pub log_level: LevelFilter,
+}
+
+impl Default for General {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            log_level: LevelFilter::Error,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MenuBar {
+    pub enabled: bool,
+    pub height: u32,
+    pub transparent: bool,
+    pub show_wifi: bool,
+    pub show_battery: bool,
+    pub show_volume: bool,
+    pub show_control_center: bool,
+    pub show_clock: bool,
+    pub clock_24h: bool,
+    pub show_weekday: bool,
+    pub show_date: bool,
+}
+
+impl Default for MenuBar {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            height: 28,
+            transparent: false,
+            show_wifi: true,
+            show_battery: true,
+            show_volume: true,
+            show_control_center: true,
+            show_clock: true,
+            clock_24h: true,
+            show_weekday: true,
+            show_date: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClickAction {
+    Activate,
+    Minimize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PinnedApp {
+    pub path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Dock {
+    pub enabled: bool,
+    pub icon_size: u32,
+    pub magnification: bool,
+    pub magnification_strength: f32,
+    pub auto_hide: bool,
+    pub foreground_click: ClickAction,
+    pub pinned: Vec<PinnedApp>,
+}
+
+impl Default for Dock {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            icon_size: 48,
+            magnification: true,
+            magnification_strength: 1.5,
+            auto_hide: false,
+            foreground_click: ClickAction::Minimize,
+            pinned: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ControlCenter {
+    pub enabled: bool,
+    pub wifi: bool,
+    pub bluetooth: bool,
+    pub focus: bool,
+    pub dark_mode: bool,
+    pub volume: bool,
+    pub output_device: bool,
+    pub brightness: bool,
+    pub now_playing: bool,
+    pub battery: bool,
+}
+
+impl Default for ControlCenter {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            wifi: true,
+            bluetooth: true,
+            focus: true,
+            dark_mode: true,
+            volume: true,
+            output_device: false,
+            brightness: true,
+            now_playing: true,
+            battery: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Appearance {
+    pub theme: Theme,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
+    pub tint_opacity: f32,
+    pub corner_radius: u32,
+    pub font_scale: f32,
+    pub reduce_motion: bool,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            theme: Theme::System,
+            accent: None,
+            tint_opacity: 0.6,
+            corner_radius: 10,
+            font_scale: 1.0,
+            reduce_motion: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hotkeys {
+    pub control_center: String,
+}
+
+impl Default for Hotkeys {
+    fn default() -> Self {
+        Self {
+            control_center: "Win+Alt+C".into(),
+        }
+    }
+}
+
+fn io_err(path: &Path) -> impl FnOnce(io::Error) -> ConfigError + '_ {
+    move |source| ConfigError::Io {
+        path: path.to_owned(),
+        source,
+    }
+}
+
+impl Config {
+    // Missing file is created with defaults, broken file is moved to config.toml.bak
+    pub fn load_or_create(path: &Path) -> Result<Self, ConfigError> {
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let config = Self::default();
+                config.save(path)?;
+                return Ok(config);
+            }
+            Err(e) => return Err(io_err(path)(e)),
+        };
+        match toml::from_str(&text) {
+            Ok(config) => Ok(config),
+            Err(e) => {
+                log::error!("broken config at {}: {e}", path.display());
+                let backup = path.with_extension("toml.bak");
+                fs::rename(path, &backup).map_err(io_err(path))?;
+                let config = Self::default();
+                config.save(path)?;
+                Ok(config)
+            }
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(io_err(dir))?;
+        }
+        let text = toml::to_string_pretty(self)?;
+        let tmp = path.with_extension("toml.tmp");
+        fs::write(&tmp, text).map_err(io_err(&tmp))?;
+        fs::rename(&tmp, path).map_err(io_err(path))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("verre-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn missing_file_is_created_with_defaults() {
+        let path = temp_dir("missing").join("config.toml");
+        let config = Config::load_or_create(&path).unwrap();
+        assert_eq!(config, Config::default());
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn roundtrip_keeps_values() {
+        let path = temp_dir("roundtrip").join("config.toml");
+        let mut config = Config::default();
+        config.dock.pinned.push(PinnedApp {
+            path: "C:\\Windows\\notepad.exe".into(),
+            args: Some("--x".into()),
+        });
+        config.appearance.theme = Theme::Dark;
+        config.general.log_level = LevelFilter::Debug;
+        config.save(&path).unwrap();
+        assert_eq!(Config::load_or_create(&path).unwrap(), config);
+    }
+
+    #[test]
+    fn partial_file_falls_back_to_defaults() {
+        let dir = temp_dir("partial");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(&path, "[menubar]\nheight = 32\n").unwrap();
+        let config = Config::load_or_create(&path).unwrap();
+        assert_eq!(config.menubar.height, 32);
+        assert_eq!(config.dock, Dock::default());
+        assert_eq!(config.version, CURRENT_VERSION);
+    }
+
+    #[test]
+    fn broken_file_is_backed_up() {
+        let dir = temp_dir("broken");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(&path, "this is = = not toml").unwrap();
+        let config = Config::load_or_create(&path).unwrap();
+        assert_eq!(config, Config::default());
+        assert!(dir.join("config.toml.bak").exists());
+        assert_eq!(Config::load_or_create(&path).unwrap(), Config::default());
+    }
+}
