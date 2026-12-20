@@ -44,6 +44,7 @@ impl Shell {
             Event::Ipc(Message::Disable) => self.set_enabled(false),
             Event::Ipc(Message::Quit) => sys::quit(),
             Event::TaskbarCreated => {
+                log::info!("taskbar recreated by Explorer");
                 self.taskbar.reapply();
                 if !self.tray.show() {
                     log::error!("failed to add tray icon after taskbar restart");

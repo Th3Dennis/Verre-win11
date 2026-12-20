@@ -14,12 +14,13 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Shell::NIN_SELECT;
+use windows::Win32::UI::WindowsAndMessaging::MSGFLT_ALLOW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
-    IsIconic, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    RegisterWindowMessageW, SetForegroundWindow, SetTimer, ShowWindow, TranslateMessage, HTCLIENT,
-    IDC_ARROW, MA_NOACTIVATE, MSG, PBT_POWERSETTINGCHANGE, SM_CXSMICON, SW_RESTORE,
-    WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    FindWindowW, GetMessageW, IsIconic, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, ShowWindow,
+    TranslateMessage, HTCLIENT, IDC_ARROW, MA_NOACTIVATE, MSG, PBT_POWERSETTINGCHANGE, SM_CXSMICON,
+    SW_RESTORE, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_DPICHANGED,
     WM_ENDSESSION, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT,
     WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -201,6 +202,12 @@ extern "system" fn bar_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
+// An elevated shell would otherwise never receive these messages from Explorer
+fn allow_from_explorer(hwnd: HWND, msg: u32) {
+    // SAFETY: changes the message filter of our own window only.
+    let _ = unsafe { ChangeWindowMessageFilterEx(hwnd, msg, MSGFLT_ALLOW, None) };
+}
+
 type WndProc = extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
 
 fn create(class: &str, wndproc: WndProc, ex_style: WINDOW_EX_STYLE) -> Result<HWND> {
@@ -282,6 +289,8 @@ impl MessageWindow {
         let _ =
             unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         let hwnd = create(class, main_wndproc, WS_EX_TOOLWINDOW)?;
+        allow_from_explorer(hwnd, registered().taskbar_created);
+        allow_from_explorer(hwnd, TRAY_CALLBACK);
         MAIN_WINDOW.store(hwnd.0 as isize, Ordering::Release);
         Ok(Self(OwnedWindow(hwnd)))
     }
@@ -308,6 +317,7 @@ pub fn create_bar_window(class: &str) -> Result<OwnedWindow> {
         bar_wndproc,
         WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
     )
+    .inspect(|hwnd| allow_from_explorer(*hwnd, APPBAR_CALLBACK))
     .map(OwnedWindow)
 }
 
