@@ -317,6 +317,9 @@ impl Widgets {
             return;
         };
         self.busy = false;
+        if let Some(frame) = &frame {
+            self.show(frame);
+        }
         if std::mem::take(&mut self.again) {
             self.refresh();
             return;
