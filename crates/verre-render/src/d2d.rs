@@ -88,6 +88,10 @@ impl Rect {
         self.right - self.left
     }
 
+    pub fn height(&self) -> f32 {
+        self.bottom - self.top
+    }
+
     pub fn center(&self) -> (f32, f32) {
         (
             (self.left + self.right) / 2.0,

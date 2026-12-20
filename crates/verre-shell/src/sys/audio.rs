@@ -1,4 +1,5 @@
 use windows::core::{implement, Result, PCWSTR};
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
@@ -7,7 +8,7 @@ use windows::Win32::Media::Audio::{
     eConsole, eRender, EDataFlow, ERole, IMMDeviceEnumerator, IMMNotificationClient,
     IMMNotificationClient_Impl, MMDeviceEnumerator, AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE,
 };
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL, STGM_READ};
 
 use super::window::{notify_audio_device_changed, notify_volume_changed};
 
@@ -106,6 +107,37 @@ impl Audio {
     pub fn reconnect(&mut self) {
         self.endpoint = None;
         self.endpoint = self.endpoint().ok();
+    }
+
+    pub fn set_volume(&self, level: f32) {
+        if let Some(endpoint) = &self.endpoint {
+            // SAFETY: plain setter on a live endpoint.
+            let _ = unsafe {
+                endpoint
+                    .volume
+                    .SetMasterVolumeLevelScalar(level.clamp(0.0, 1.0), std::ptr::null())
+            };
+        }
+    }
+
+    pub fn set_mute(&self, muted: bool) {
+        if let Some(endpoint) = &self.endpoint {
+            // SAFETY: plain setter on a live endpoint.
+            let _ = unsafe { endpoint.volume.SetMute(muted, std::ptr::null()) };
+        }
+    }
+
+    pub fn device_name(&self) -> Option<String> {
+        // SAFETY: the property store is released when dropped.
+        unsafe {
+            let device = self
+                .enumerator
+                .GetDefaultAudioEndpoint(eRender, eConsole)
+                .ok()?;
+            let store = device.OpenPropertyStore(STGM_READ).ok()?;
+            let name = store.GetValue(&PKEY_Device_FriendlyName).ok()?.to_string();
+            (!name.is_empty()).then_some(name)
+        }
     }
 
     pub fn volume(&self) -> Option<Volume> {

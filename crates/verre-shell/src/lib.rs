@@ -1,3 +1,4 @@
+mod control_center;
 mod dock;
 mod menubar;
 mod sys;
@@ -7,10 +8,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use control_center::ControlCenter;
 use dock::Dock;
 use menubar::MenuBar;
 use sys::{Event, MenuItem};
 use verre_core::config::Config;
+use verre_core::hotkey;
 use verre_core::ipc::{self, Message};
 
 pub use sys::SingleInstance;
@@ -25,12 +28,15 @@ const MENU_SETTINGS: u32 = 1;
 const MENU_TOGGLE: u32 = 2;
 const MENU_RESTORE: u32 = 3;
 const MENU_QUIT: u32 = 4;
+const HOTKEY_CONTROL_CENTER: i32 = 1;
 
 struct Shell {
     config_path: PathBuf,
     config: Config,
     bar: Option<MenuBar>,
     dock: Option<Dock>,
+    control_center: Option<ControlCenter>,
+    hotkey: Option<(String, Option<sys::HotkeyRegistration>)>,
     taskbar: taskbar::Taskbar,
     tray: sys::Tray,
     window: sys::MessageWindow,
@@ -46,6 +52,15 @@ impl Shell {
             Event::Ipc(Message::Enable) => self.set_enabled(true),
             Event::Ipc(Message::Disable) => self.set_enabled(false),
             Event::Ipc(Message::Quit) => sys::quit(),
+            Event::Ipc(Message::ToggleControlCenter) | Event::Hotkey(HOTKEY_CONTROL_CENTER) => {
+                self.toggle_control_center()
+            }
+            Event::Hotkey(_) => {}
+            Event::Panel(_) | Event::ControlsChanged => {
+                if let Some(center) = &mut self.control_center {
+                    center.handle(event);
+                }
+            }
             Event::TaskbarCreated => {
                 log::info!("taskbar recreated by Explorer");
                 self.taskbar.reapply();
@@ -72,8 +87,10 @@ impl Shell {
                 let for_bar = !matches!(event, Event::Dock(_) | Event::WindowsChanged);
                 if for_bar {
                     let action = self.bar.as_mut().and_then(|bar| bar.handle(event, owner));
-                    if action == Some(menubar::Action::OpenSettings) {
-                        open_settings();
+                    match action {
+                        Some(menubar::Action::OpenSettings) => open_settings(),
+                        Some(menubar::Action::ControlCenter) => self.toggle_control_center(),
+                        None => {}
                     }
                 }
                 if for_dock {
@@ -87,8 +104,49 @@ impl Shell {
                         None => {}
                     }
                 }
+                if let Some(center) = &mut self.control_center {
+                    center.handle(event);
+                }
             }
         }
+    }
+
+    fn toggle_control_center(&mut self) {
+        match &mut self.control_center {
+            Some(center) => center.toggle(),
+            None => sys::press_win_with('A'),
+        }
+    }
+
+    fn register_hotkey(&mut self) {
+        let text = &self.config.hotkeys.control_center;
+        if self
+            .hotkey
+            .as_ref()
+            .is_some_and(|(current, _)| current == text)
+        {
+            return;
+        }
+        self.hotkey = None;
+        let registration = match hotkey::parse(text) {
+            Ok(key) => {
+                let registration = sys::HotkeyRegistration::register(
+                    self.window.hwnd(),
+                    HOTKEY_CONTROL_CENTER,
+                    key.modifiers,
+                    key.key,
+                );
+                if registration.is_none() {
+                    log::warn!("hotkey {text} is already taken by another app");
+                }
+                registration
+            }
+            Err(e) => {
+                log::warn!("invalid control centre hotkey {text}: {e}");
+                None
+            }
+        };
+        self.hotkey = Some((text.clone(), registration));
     }
 
     fn save_pinned(&mut self, pinned: Vec<verre_core::config::PinnedApp>) {
@@ -143,6 +201,28 @@ impl Shell {
             }
         } else if self.bar.take().is_some() {
             log::info!("menu bar hidden");
+        }
+
+        if enabled && self.config.control_center.enabled {
+            let result = match &mut self.control_center {
+                Some(center) => center.apply_config(&self.config),
+                None => ControlCenter::new(&self.config).map(|c| self.control_center = Some(c)),
+            };
+            if let Err(e) = result {
+                log::error!("control centre failed: {e}");
+            }
+            self.register_hotkey();
+        } else {
+            self.control_center = None;
+            self.hotkey = None;
+        }
+        let hotkey_taken = self
+            .hotkey
+            .as_ref()
+            .is_some_and(|(_, registration)| registration.is_none());
+        if hotkey_taken {
+            self.tray
+                .set_tip("Verre (Control Centre hotkey unavailable)");
         }
 
         if enabled && self.config.dock.enabled {
@@ -245,6 +325,8 @@ pub fn run(config_path: &Path, config: Config) -> Result<(), ShellError> {
         config,
         bar: None,
         dock: None,
+        control_center: None,
+        hotkey: None,
         taskbar: taskbar::Taskbar::default(),
         tray,
         window,
@@ -276,6 +358,11 @@ pub fn send(message: Message) -> bool {
 
 pub fn start() -> io::Result<()> {
     spawn_self(&[])
+}
+
+// Registers and releases the combination right away to see whether another app owns it
+pub fn hotkey_available(key: hotkey::Hotkey) -> bool {
+    sys::HotkeyRegistration::register(Default::default(), 0xbfff, key.modifiers, key.key).is_some()
 }
 
 pub fn focus_window(title: &str) -> bool {

@@ -304,7 +304,7 @@ Each milestone ends with a working build, updated docs and the acceptance checks
 | M2 Menu bar | done |
 | M3 Taskbar hiding + crash safety | done |
 | M4 Dock | done |
-| M5 Control Centre | open |
+| M5 Control Centre | done |
 | M6 Appearance and polish | open |
 | M7 Multi monitor | open |
 | M8 Packaging | open |

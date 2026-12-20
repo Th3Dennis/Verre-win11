@@ -9,10 +9,17 @@ pub enum Message {
     Enable,
     Disable,
     Quit,
+    ToggleControlCenter,
 }
 
 impl Message {
-    pub const ALL: [Self; 4] = [Self::ConfigChanged, Self::Enable, Self::Disable, Self::Quit];
+    pub const ALL: [Self; 5] = [
+        Self::ConfigChanged,
+        Self::Enable,
+        Self::Disable,
+        Self::Quit,
+        Self::ToggleControlCenter,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -20,6 +27,7 @@ impl Message {
             Self::Enable => "Verre.Enable",
             Self::Disable => "Verre.Disable",
             Self::Quit => "Verre.Quit",
+            Self::ToggleControlCenter => "Verre.ToggleControlCenter",
         }
     }
 }

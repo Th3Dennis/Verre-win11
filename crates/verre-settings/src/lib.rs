@@ -6,6 +6,7 @@ use std::{env, fs};
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily, IconData, RichText};
 use verre_core::autostart::{self, Autostart};
 use verre_core::config::{ClickAction, Config, PinnedApp};
+use verre_core::hotkey;
 use verre_core::ipc::{self, Message};
 use verre_core::paths;
 use verre_shell::ShellError;
@@ -75,9 +76,8 @@ impl Section {
 
     fn milestone(self) -> Option<&'static str> {
         match self {
-            Self::ControlCenter => Some("M5"),
             Self::Appearance => Some("M6"),
-            Self::General | Self::MenuBar | Self::Dock | Self::About => None,
+            Self::General | Self::MenuBar | Self::Dock | Self::ControlCenter | Self::About => None,
         }
     }
 }
@@ -90,6 +90,7 @@ struct App {
     autostart: Autostart,
     notice: Option<String>,
     new_pin: String,
+    hotkey: String,
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {
@@ -104,6 +105,7 @@ impl App {
     fn new(config_path: PathBuf, config: Config, section: Section) -> Self {
         Self {
             config_modified: modified(&config_path),
+            hotkey: config.hotkeys.control_center.clone(),
             config_path,
             config,
             section,
@@ -398,6 +400,76 @@ impl App {
         }
     }
 
+    fn control_center(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let mut changed = false;
+        let center = &mut self.config.control_center;
+        theme.card(ui, |ui| {
+            changed |= theme.toggle_row(ui, "Show Control Centre", &mut center.enabled);
+        });
+        let enabled = center.enabled;
+        let mut shortcut_done = false;
+        ui.add_enabled_ui(enabled, |ui| {
+            theme.group_label(ui, "Shortcut");
+            theme.card(ui, |ui| {
+                theme.row(ui, "Open and close", |ui| {
+                    let field =
+                        ui.add(egui::TextEdit::singleline(&mut self.hotkey).desired_width(140.0));
+                    shortcut_done = field.lost_focus();
+                });
+            });
+            theme.note(
+                ui,
+                "Modifiers Win, Ctrl, Alt, Shift plus a key, for example Win+Alt+C.",
+            );
+            theme.group_label(ui, "Tiles");
+            theme.card(ui, |ui| {
+                let tiles = [
+                    (&mut center.wifi, "Wi-Fi"),
+                    (&mut center.bluetooth, "Bluetooth"),
+                    (&mut center.focus, "Focus"),
+                    (&mut center.dark_mode, "Dark Mode"),
+                    (&mut center.brightness, "Display brightness"),
+                    (&mut center.volume, "Sound"),
+                    (&mut center.output_device, "Show output device"),
+                    (&mut center.now_playing, "Now Playing"),
+                    (&mut center.battery, "Battery"),
+                ];
+                let last = tiles.len() - 1;
+                for (i, (value, label)) in tiles.into_iter().enumerate() {
+                    changed |= theme.toggle_row(ui, label, value);
+                    if i < last {
+                        theme.divider(ui);
+                    }
+                }
+            });
+        });
+        if shortcut_done {
+            changed |= self.apply_hotkey();
+        }
+        if changed {
+            self.save(Message::ConfigChanged);
+        }
+    }
+
+    fn apply_hotkey(&mut self) -> bool {
+        let text = self.hotkey.trim().to_owned();
+        if text == self.config.hotkeys.control_center {
+            return false;
+        }
+        match hotkey::parse(&text) {
+            Err(e) => self.notice = Some(format!("Shortcut not saved: {e}")),
+            Ok(key) if !verre_shell::hotkey_available(key) => {
+                self.notice = Some(format!("{text} is already used by another app."))
+            }
+            Ok(_) => {
+                self.notice = None;
+                self.config.hotkeys.control_center = text;
+                return true;
+            }
+        }
+        false
+    }
+
     fn about(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let url = env!("CARGO_PKG_REPOSITORY");
         let mut open = false;
@@ -474,6 +546,7 @@ impl eframe::App for App {
                         (Section::General, _) => self.general(ui, &theme),
                         (Section::MenuBar, _) => self.menu_bar(ui, &theme),
                         (Section::Dock, _) => self.dock(ui, &theme),
+                        (Section::ControlCenter, _) => self.control_center(ui, &theme),
                         (Section::About, _) => self.about(ui, &theme),
                         (_, Some(milestone)) => theme.note(
                             ui,
