@@ -1,0 +1,369 @@
+use std::path::{Path, PathBuf};
+
+use windows::core::{Result, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, SYSTEMTIME};
+use windows::Win32::Globalization::{GetDateFormatEx, GetTimeFormatEx, TIME_FORMAT_FLAGS};
+use windows::Win32::Storage::FileSystem::{
+    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Power::{
+    GetSystemPowerStatus, RegisterPowerSettingNotification, SetSuspendState,
+    UnregisterPowerSettingNotification, HPOWERNOTIFY, SYSTEM_POWER_STATUS,
+};
+use windows::Win32::System::Shutdown::{
+    ExitWindowsEx, LockWorkStation, EWX_LOGOFF, SHUTDOWN_REASON,
+};
+use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::SystemServices::{
+    GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING,
+};
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
+    VIRTUAL_KEY, VK_LWIN,
+};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, MessageBoxW,
+    DEVICE_NOTIFY_WINDOW_HANDLE, EVENT_SYSTEM_FOREGROUND, IDYES, MB_ICONQUESTION, MB_SETFOREGROUND,
+    MB_TOPMOST, MB_YESNO, SW_SHOWNORMAL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+};
+
+use super::window::notify_foreground_changed;
+
+pub fn init_com() {
+    // SAFETY: initialises COM for the UI thread once at startup.
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForegroundWindow {
+    pub pid: u32,
+    pub class: String,
+    pub title: String,
+    pub path: Option<PathBuf>,
+}
+
+fn read_wide(f: impl FnOnce(&mut [u16]) -> i32) -> String {
+    let mut buf = [0u16; 512];
+    let len = f(&mut buf).clamp(0, buf.len() as i32) as usize;
+    String::from_utf16_lossy(&buf[..len])
+}
+
+fn process_path(pid: u32) -> Option<PathBuf> {
+    // SAFETY: the handle is closed before returning, the buffer outlives the query.
+    unsafe {
+        let process: HANDLE = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let result = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        );
+        let _ = CloseHandle(process);
+        result.ok()?;
+        Some(PathBuf::from(String::from_utf16_lossy(
+            &buf[..len as usize],
+        )))
+    }
+}
+
+pub fn foreground_window() -> Option<ForegroundWindow> {
+    // SAFETY: queries on a window handle that may vanish fail harmlessly.
+    unsafe {
+        let hwnd: HWND = GetForegroundWindow();
+        if hwnd.is_invalid() {
+            return None;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        Some(ForegroundWindow {
+            pid,
+            class: read_wide(|buf| GetClassNameW(hwnd, buf)),
+            title: read_wide(|buf| GetWindowTextW(hwnd, buf)),
+            path: process_path(pid),
+        })
+    }
+}
+
+fn query_string(block: &[u8], key: &str) -> Option<String> {
+    let mut ptr = std::ptr::null_mut();
+    let mut len = 0u32;
+    // SAFETY: block holds the version resource, the returned pointer points into it.
+    unsafe {
+        if !VerQueryValueW(
+            block.as_ptr().cast(),
+            &HSTRING::from(key),
+            &mut ptr,
+            &mut len,
+        )
+        .as_bool()
+            || len == 0
+        {
+            return None;
+        }
+        let text = PCWSTR(ptr as *const u16).to_string().ok()?;
+        let text = text.trim().to_owned();
+        (!text.is_empty()).then_some(text)
+    }
+}
+
+pub fn file_description(path: &Path) -> Option<String> {
+    let name = HSTRING::from(path.as_os_str());
+    // SAFETY: the buffer is sized by GetFileVersionInfoSizeW and outlives all queries.
+    let block = unsafe {
+        let size = GetFileVersionInfoSizeW(&name, None);
+        if size == 0 {
+            return None;
+        }
+        let mut block = vec![0u8; size as usize];
+        GetFileVersionInfoW(&name, None, size, block.as_mut_ptr().cast()).ok()?;
+        block
+    };
+    let mut ptr = std::ptr::null_mut();
+    let mut len = 0u32;
+    // SAFETY: Translation is an array of (language, codepage) u16 pairs inside block.
+    let translations: Vec<(u16, u16)> = unsafe {
+        if VerQueryValueW(
+            block.as_ptr().cast(),
+            &HSTRING::from("\\VarFileInfo\\Translation"),
+            &mut ptr,
+            &mut len,
+        )
+        .as_bool()
+        {
+            std::slice::from_raw_parts(ptr as *const [u16; 2], len as usize / 4)
+                .iter()
+                .map(|[lang, cp]| (*lang, *cp))
+                .collect()
+        } else {
+            Vec::new()
+        }
+    };
+    translations
+        .into_iter()
+        .chain([(0x0409, 0x04b0), (0x0409, 0x04e4)])
+        .find_map(|(lang, cp)| {
+            query_string(
+                &block,
+                &format!("\\StringFileInfo\\{lang:04x}{cp:04x}\\FileDescription"),
+            )
+        })
+}
+
+pub struct ForegroundHook(HWINEVENTHOOK);
+
+unsafe extern "system" fn foreground_callback(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    _hwnd: HWND,
+    _object: i32,
+    _child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    notify_foreground_changed();
+}
+
+impl ForegroundHook {
+    pub fn install() -> Self {
+        // SAFETY: out of context hook delivered on this thread's message loop.
+        Self(unsafe {
+            SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                None,
+                Some(foreground_callback),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            )
+        })
+    }
+}
+
+impl Drop for ForegroundHook {
+    fn drop(&mut self) {
+        // SAFETY: removes the hook installed in install.
+        let _ = unsafe { UnhookWinEvent(self.0) };
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Battery {
+    pub percent: u8,
+    pub charging: bool,
+}
+
+pub fn battery() -> Option<Battery> {
+    let mut status = SYSTEM_POWER_STATUS::default();
+    // SAFETY: status is a valid out pointer.
+    unsafe { GetSystemPowerStatus(&mut status) }.ok()?;
+    if status.BatteryFlag & 128 != 0 || status.BatteryFlag == 255 || status.BatteryLifePercent > 100
+    {
+        return None;
+    }
+    Some(Battery {
+        percent: status.BatteryLifePercent,
+        charging: status.ACLineStatus == 1,
+    })
+}
+
+pub struct PowerNotifications(Vec<HPOWERNOTIFY>);
+
+impl PowerNotifications {
+    pub fn register(hwnd: HWND) -> Self {
+        let handles = [GUID_BATTERY_PERCENTAGE_REMAINING, GUID_ACDC_POWER_SOURCE]
+            .iter()
+            .filter_map(|guid| {
+                // SAFETY: notifications go to our own window and are unregistered on drop.
+                unsafe {
+                    RegisterPowerSettingNotification(
+                        HANDLE(hwnd.0),
+                        guid,
+                        DEVICE_NOTIFY_WINDOW_HANDLE,
+                    )
+                }
+                .ok()
+            })
+            .collect();
+        Self(handles)
+    }
+}
+
+impl Drop for PowerNotifications {
+    fn drop(&mut self) {
+        for handle in &self.0 {
+            // SAFETY: each handle was returned by RegisterPowerSettingNotification.
+            let _ = unsafe { UnregisterPowerSettingNotification(*handle) };
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalTime {
+    pub second: u16,
+    pub millis: u16,
+    raw: SYSTEMTIME,
+}
+
+pub fn local_time() -> LocalTime {
+    // SAFETY: plain query without pointers.
+    let raw = unsafe { GetLocalTime() };
+    LocalTime {
+        second: raw.wSecond,
+        millis: raw.wMilliseconds,
+        raw,
+    }
+}
+
+fn format_with(f: impl FnOnce(&mut [u16]) -> i32) -> String {
+    let mut buf = [0u16; 128];
+    let len = f(&mut buf).clamp(1, buf.len() as i32) as usize - 1;
+    String::from_utf16_lossy(&buf[..len])
+}
+
+pub fn format_date(time: &LocalTime, pattern: &str) -> String {
+    let pattern = HSTRING::from(pattern);
+    // SAFETY: the time, pattern and buffer outlive the call.
+    format_with(|buf| unsafe {
+        GetDateFormatEx(
+            PCWSTR::null(),
+            Default::default(),
+            Some(&time.raw),
+            &pattern,
+            Some(buf),
+            PCWSTR::null(),
+        )
+    })
+}
+
+pub fn format_time(time: &LocalTime, pattern: &str) -> String {
+    let pattern = HSTRING::from(pattern);
+    // SAFETY: the time, pattern and buffer outlive the call.
+    format_with(|buf| unsafe {
+        GetTimeFormatEx(
+            PCWSTR::null(),
+            TIME_FORMAT_FLAGS(0),
+            Some(&time.raw),
+            &pattern,
+            Some(buf),
+        )
+    })
+}
+
+fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                dwFlags: if up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    KEYBD_EVENT_FLAGS(0)
+                },
+                ..Default::default()
+            },
+        },
+    }
+}
+
+pub fn press_win_with(letter: char) {
+    let vk = VIRTUAL_KEY(letter.to_ascii_uppercase() as u16);
+    let inputs = [
+        key(VK_LWIN, false),
+        key(vk, false),
+        key(vk, true),
+        key(VK_LWIN, true),
+    ];
+    // SAFETY: inputs is a valid slice of keyboard INPUT structs.
+    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+}
+
+pub fn shell_open(target: &str) {
+    // SAFETY: the target string outlives the call.
+    unsafe {
+        ShellExecuteW(
+            None,
+            &HSTRING::from("open"),
+            &HSTRING::from(target),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+}
+
+pub fn confirm(owner: HWND, text: &str) -> bool {
+    // SAFETY: owner is our own window, strings outlive the call.
+    unsafe {
+        MessageBoxW(
+            Some(owner),
+            &HSTRING::from(text),
+            &HSTRING::from("Verre"),
+            MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND,
+        ) == IDYES
+    }
+}
+
+pub fn sleep() -> bool {
+    // SAFETY: requests a normal suspend, no pointers involved.
+    unsafe { SetSuspendState(false.into(), false.into(), false.into()) != 0 }
+}
+
+pub fn lock() -> Result<()> {
+    // SAFETY: no arguments.
+    unsafe { LockWorkStation() }
+}
+
+pub fn log_out() -> Result<()> {
+    // SAFETY: logs off the current user, no privilege needed.
+    unsafe { ExitWindowsEx(EWX_LOGOFF, SHUTDOWN_REASON(0)) }
+}

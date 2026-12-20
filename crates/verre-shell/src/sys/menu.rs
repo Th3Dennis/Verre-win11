@@ -29,7 +29,7 @@ pub fn popup_menu(
     x: i32,
     y: i32,
     items: &[MenuItem],
-    default_id: u32,
+    default_id: Option<u32>,
 ) -> Result<Option<u32>> {
     // SAFETY: the menu handle is owned by the guard, labels outlive each AppendMenuW call.
     unsafe {
@@ -47,7 +47,9 @@ pub fn popup_menu(
                 MenuItem::Separator => AppendMenuW(menu.0, MF_SEPARATOR, 0, None)?,
             }
         }
-        SetMenuDefaultItem(menu.0, default_id, 0)?;
+        if let Some(id) = default_id {
+            SetMenuDefaultItem(menu.0, id, 0)?;
+        }
         // The owner must be foreground or the menu does not close when clicking elsewhere
         let _ = SetForegroundWindow(hwnd);
         let id = TrackPopupMenu(

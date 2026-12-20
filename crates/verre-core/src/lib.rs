@@ -3,3 +3,4 @@ pub mod config;
 pub mod ipc;
 pub mod logging;
 pub mod paths;
+pub mod theme;

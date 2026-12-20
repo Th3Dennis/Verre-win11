@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### M2: Menu bar
+
+- Menu bar window at the top of the primary display, registered as an AppBar so maximised windows stay below it, released again on quit.
+- Acrylic backdrop through `DWMWA_SYSTEMBACKDROP_TYPE` with a light tint, follows light and dark theme, optional fully transparent background.
+- Per monitor DPI aware rendering with Direct2D and DirectWrite (`verre-render::d2d`).
+- Logo menu with About this PC, Verre Settings, Sleep, Restart, Shut Down, Lock Screen and Log Out. Restart, shut down and log out ask first.
+- Foreground app name from the exe's `FileDescription`, updated through a `SetWinEventHook` foreground hook.
+- Clock that wakes once per minute on the minute boundary, locale aware formatting, 12/24 h, weekday and date options. Click opens the notification centre.
+- Wi-Fi, battery and volume status items driven by network, power and Core Audio change notifications. Click opens Windows quick settings until the Control Centre lands in M5.
+- Menu bar section in settings.
+
 ### M1: Settings app, tray and autostart
 
 - Shell now runs an event driven Win32 message loop on a hidden `VerreShellMsg` window and stays resident.

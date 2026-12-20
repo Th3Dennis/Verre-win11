@@ -53,11 +53,10 @@ impl Section {
 
     fn milestone(self) -> Option<&'static str> {
         match self {
-            Self::MenuBar => Some("M2"),
             Self::Dock => Some("M4"),
             Self::ControlCenter => Some("M5"),
             Self::Appearance => Some("M6"),
-            Self::General | Self::About => None,
+            Self::General | Self::MenuBar | Self::About => None,
         }
     }
 }
@@ -196,6 +195,42 @@ impl App {
         });
     }
 
+    fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        let bar = &mut self.config.menubar;
+        let mut changed = ui.checkbox(&mut bar.enabled, "Show menu bar").changed();
+        ui.add_enabled_ui(bar.enabled, |ui| {
+            ui.add_space(8.0);
+            let height = ui.add(egui::Slider::new(&mut bar.height, 22..=40).text("Height"));
+            changed |= height.drag_stopped() || (height.changed() && !height.dragged());
+            changed |= ui
+                .checkbox(&mut bar.transparent, "Fully transparent background")
+                .changed();
+            ui.add_space(12.0);
+            ui.label(RichText::new("Items").strong());
+            for (value, label) in [
+                (&mut bar.show_wifi, "Wi-Fi"),
+                (&mut bar.show_battery, "Battery"),
+                (&mut bar.show_volume, "Volume"),
+                (&mut bar.show_control_center, "Control Centre"),
+                (&mut bar.show_clock, "Clock"),
+            ] {
+                changed |= ui.checkbox(value, label).changed();
+            }
+            ui.add_space(12.0);
+            ui.label(RichText::new("Clock").strong());
+            for (value, label) in [
+                (&mut bar.clock_24h, "24 hour time"),
+                (&mut bar.show_weekday, "Show weekday"),
+                (&mut bar.show_date, "Show date"),
+            ] {
+                changed |= ui.checkbox(value, label).changed();
+            }
+        });
+        if changed {
+            self.save(Message::ConfigChanged);
+        }
+    }
+
     fn about(&mut self, ui: &mut egui::Ui) {
         ui.label(format!("Verre {}", env!("CARGO_PKG_VERSION")));
         ui.label("A macOS style shell skin for Windows 11.");
@@ -232,6 +267,7 @@ impl eframe::App for App {
             ui.add_space(12.0);
             match (self.section, self.section.milestone()) {
                 (Section::General, _) => self.general(ui),
+                (Section::MenuBar, _) => self.menu_bar(ui),
                 (Section::About, _) => self.about(ui),
                 (_, Some(milestone)) => {
                     ui.label(

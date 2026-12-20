@@ -1,9 +1,11 @@
+mod menubar;
 mod sys;
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use menubar::{Action, MenuBar};
 use sys::{Event, MenuItem};
 use verre_core::config::Config;
 use verre_core::ipc::{self, Message};
@@ -24,6 +26,7 @@ const MENU_QUIT: u32 = 4;
 struct Shell {
     config_path: PathBuf,
     config: Config,
+    bar: Option<MenuBar>,
     tray: sys::Tray,
     window: sys::MessageWindow,
 }
@@ -45,6 +48,15 @@ impl Shell {
             }
             Event::TrayOpen => open_settings(),
             Event::TrayMenu { x, y } => self.tray_menu(x, y),
+            event => {
+                let action = self
+                    .bar
+                    .as_mut()
+                    .and_then(|bar| bar.handle(event, self.window.hwnd()));
+                if action == Some(Action::OpenSettings) {
+                    open_settings();
+                }
+            }
         }
     }
 
@@ -75,6 +87,20 @@ impl Shell {
         log::info!("skin {}", if enabled { "enabled" } else { "disabled" });
         self.tray
             .set_tip(if enabled { "Verre" } else { "Verre (off)" });
+
+        if !(enabled && self.config.menubar.enabled) {
+            if self.bar.take().is_some() {
+                log::info!("menu bar hidden");
+            }
+            return;
+        }
+        let result = match &mut self.bar {
+            Some(bar) => bar.apply_config(&self.config),
+            None => MenuBar::new(&self.config).map(|bar| self.bar = Some(bar)),
+        };
+        if let Err(e) = result {
+            log::error!("menu bar failed: {e}");
+        }
     }
 
     fn tray_menu(&mut self, x: i32, y: i32) {
@@ -102,7 +128,7 @@ impl Shell {
                 checked: false,
             },
         ];
-        let choice = match sys::popup_menu(self.window.hwnd(), x, y, &items, MENU_SETTINGS) {
+        let choice = match sys::popup_menu(self.window.hwnd(), x, y, &items, Some(MENU_SETTINGS)) {
             Ok(choice) => choice,
             Err(e) => {
                 log::error!("tray menu failed: {e}");
@@ -139,6 +165,7 @@ pub fn run(config_path: &Path, config: Config) -> Result<(), ShellError> {
         log::info!("shell already running, exiting");
         return Ok(());
     };
+    sys::init_com();
     let window = sys::MessageWindow::create(ipc::MSG_WINDOW_CLASS)?;
     let icon_size = window.small_icon_size();
     let rgba = verre_render::icon::logo_rgba(icon_size);
@@ -150,6 +177,7 @@ pub fn run(config_path: &Path, config: Config) -> Result<(), ShellError> {
     let mut shell = Shell {
         config_path: config_path.to_owned(),
         config,
+        bar: None,
         tray,
         window,
     };
