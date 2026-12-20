@@ -17,6 +17,7 @@ features = [
     "Devices_Radios",
     "Foundation",
     "Foundation_Collections",
+    "Web_Http",
     "Media_Control",
     "Networking_Connectivity",
     "Win32_Devices_Display",

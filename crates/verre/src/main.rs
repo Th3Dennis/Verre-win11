@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::io::Write;
 use std::process::ExitCode;
 
 use anyhow::{bail, Context, Result};
@@ -11,6 +12,7 @@ enum Mode {
     Shell,
     Settings(Option<String>),
     Restore,
+    Fetch(String),
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode> {
@@ -20,10 +22,11 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode> {
         let next = match arg.as_str() {
             "--settings" => Mode::Settings(args.next_if(|a| !a.starts_with("--"))),
             "--restore" => Mode::Restore,
+            "--fetch" => Mode::Fetch(args.next().context("--fetch needs a URL")?),
             other => bail!("unknown argument: {other}"),
         };
         if mode != Mode::Shell {
-            bail!("only one of --settings and --restore can be given");
+            bail!("only one of --settings, --restore and --fetch can be given");
         }
         mode = next;
     }
@@ -32,6 +35,12 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode> {
 
 fn run() -> Result<()> {
     let mode = parse_args(std::env::args().skip(1))?;
+    // Helper for the shell's weather widget, prints the response body and exits
+    if let Mode::Fetch(url) = &mode {
+        let body = verre_shell::fetch(url).context("request failed")?;
+        std::io::stdout().write_all(body.as_bytes())?;
+        return Ok(());
+    }
     let config_path = paths::config_file()?;
     let config = Config::load_or_create(&config_path)?;
     logging::init(&paths::log_dir()?, config.general.log_level)
@@ -42,6 +51,7 @@ fn run() -> Result<()> {
         Mode::Shell => verre_shell::run(&config_path, config)?,
         Mode::Settings(section) => verre_settings::run(config_path, config, section.as_deref())?,
         Mode::Restore => verre_shell::restore()?,
+        Mode::Fetch(_) => {}
     }
     Ok(())
 }
@@ -74,6 +84,10 @@ mod tests {
             Mode::Settings(Some("dock".into()))
         );
         assert_eq!(parse(&["--restore"]).unwrap(), Mode::Restore);
+        assert_eq!(
+            parse(&["--fetch", "https://example.com"]).unwrap(),
+            Mode::Fetch("https://example.com".into())
+        );
     }
 
     #[test]
@@ -81,5 +95,6 @@ mod tests {
         assert!(parse(&["--nope"]).is_err());
         assert!(parse(&["--settings", "--restore"]).is_err());
         assert!(parse(&["--settings", "dock", "menubar"]).is_err());
+        assert!(parse(&["--fetch"]).is_err());
     }
 }

@@ -259,6 +259,13 @@ Each milestone ends with a working build, updated docs and the acceptance checks
 ### M8: Packaging
 - Installer, uninstaller restores taskbar and removes autostart entry. Code signing optional.
 
+### M9: Desktop widgets (pulled forward, built after M5)
+- Glass tiles on the desktop below the menu bar, under every window and click through, in the macOS 27 dark widget style.
+- Calendar: month grid in the user's locale and first day of week, today highlighted, redraws at midnight.
+- Weather: city, temperature, condition, daily high and low from Open-Meteo (no API key). The request runs in a short lived `verre --fetch` helper so the shell never loads the HTTP stack. Refresh every 30 minutes, retry after 5 minutes or on network change.
+- Settings section: on/off per widget, city lookup through Open-Meteo geocoding, Fahrenheit.
+- **Done when:** both widgets show in CI, survive show desktop, and the shell stays within budget.
+
 ### Stretch goals
 - Global app menu via UI Automation for apps that expose a menu bar.
 - Tray icon hosting.
@@ -308,3 +315,4 @@ Each milestone ends with a working build, updated docs and the acceptance checks
 | M6 Appearance and polish | open |
 | M7 Multi monitor | open |
 | M8 Packaging | open |
+| M9 Desktop widgets | done |

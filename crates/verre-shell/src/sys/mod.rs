@@ -9,6 +9,7 @@ mod network;
 mod system;
 mod taskbar;
 mod tray;
+mod web;
 mod window;
 
 pub use apps::*;
@@ -22,7 +23,8 @@ pub use network::{network, network_name, Network, NetworkWatcher};
 pub use system::*;
 pub use taskbar::*;
 pub use tray::Tray;
+pub use web::http_get;
 pub use window::{
-    create_panel_window, focus_window, next_event, post_message, pump, quit, window_exists, Event,
-    Input, MessageWindow, OwnedWindow, CLOCK_TIMER,
+    create_panel_window, create_widget_window, focus_window, next_event, notify_weather_ready,
+    post_message, pump, quit, window_exists, Event, Input, MessageWindow, OwnedWindow, CLOCK_TIMER,
 };

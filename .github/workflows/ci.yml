@@ -36,7 +36,9 @@ jobs:
           $p = Start-Process $exe -ArgumentList "--restore" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "verre.exe --restore exited with $($p.ExitCode)" }
           if (-not (Test-Path $config)) { throw "config.toml was not created" }
-          (Get-Content $config -Raw) -replace 'log_level = "\w+"', 'log_level = "INFO"' | Set-Content $config
+          (Get-Content $config -Raw) -replace 'log_level = "\w+"', 'log_level = "INFO"' -replace 'city = ""', 'city = "Zurich"' -replace 'latitude = 0\.0', 'latitude = 47.3667' -replace 'longitude = 0\.0', 'longitude = 8.55' | Set-Content $config
+          $fetch = Start-Process $exe -ArgumentList "--fetch", "https://api.open-meteo.com/v1/forecast?latitude=47.3667&longitude=8.55&current=temperature_2m" -Wait -PassThru -RedirectStandardOutput "$PWD\fetch.txt"
+          "Fetch helper exit code $($fetch.ExitCode): $(Get-Content "$PWD\fetch.txt" -Raw)"
 
           Add-Type @"
           using System;
@@ -92,6 +94,12 @@ jobs:
                   RECT rect = new RECT();
                   IntPtr hwnd = FindWindowW("VerreDock", null);
                   if (hwnd != IntPtr.Zero) GetWindowRect(hwnd, out rect);
+                  return rect;
+              }
+              public static RECT WidgetRect() {
+                  RECT rect = new RECT();
+                  IntPtr hwnd = FindWindowW("VerreWidgets", null);
+                  if (hwnd != IntPtr.Zero && IsWindowVisible(hwnd)) GetWindowRect(hwnd, out rect);
                   return rect;
               }
               public static RECT PanelRect() {
@@ -194,6 +202,19 @@ jobs:
               $dock
           }
           Assert-Dock | Out-Null
+
+          $widgets = [Ipc]::WidgetRect()
+          Write-Host ("Widgets: {0},{1} to {2},{3}" -f $widgets.Left, $widgets.Top, $widgets.Right, $widgets.Bottom)
+          if ($widgets.Right -le $widgets.Left) { throw "widgets window missing" }
+          if ($widgets.Top -lt $bar.Bottom) { throw "widgets overlap the menu bar" }
+          for ($i = 0; $i -lt 30 -and (Get-Content $log -Raw) -notmatch "weather (updated|fetch failed)"; $i++) { Start-Sleep -Milliseconds 500 }
+          $weatherLine = (Select-String -Path $log -Pattern "weather (updated|fetch failed)" | Select-Object -Last 1).Line
+          if (-not $weatherLine) { throw "weather widget never finished a fetch" }
+          "Weather: $weatherLine"
+          (New-Object -ComObject Shell.Application).MinimizeAll()
+          Start-Sleep -Seconds 2
+          if ([Ipc]::WidgetRect().Right -le 0) { throw "widgets disappeared with show desktop" }
+          Save-Screenshot "$PWD\widgets.png" 300
 
           $notepad = Start-Process notepad -PassThru
           for ($i = 0; $i -lt 80 -and $notepad.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 250; $notepad.Refresh() }
@@ -347,16 +368,16 @@ jobs:
           Wait-Process -Id $settings.Id -Timeout 10 -ErrorAction SilentlyContinue
           # The single instance mutex can outlive the killed process for a moment
           Start-Sleep -Seconds 2
-          $settings = Start-Process smoke\verre.exe -ArgumentList "--settings", "controlcentre" -PassThru -RedirectStandardError "$PWD\settings-err.txt"
+          $settings = Start-Process smoke\verre.exe -ArgumentList "--settings", "widgets" -PassThru -RedirectStandardError "$PWD\settings-err.txt"
           Start-Sleep -Seconds 5
           [System.Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
-          $bitmap.Save("$PWD\settings-control-center.png")
-          "Control Centre screenshot (base64 PNG):"
-          [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\settings-control-center.png"))
+          $bitmap.Save("$PWD\settings-widgets.png")
+          "Widgets screenshot (base64 PNG):"
+          [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\settings-widgets.png"))
           if ($settings.HasExited) {
               Get-Content "$PWD\settings-err.txt"
               Get-Content "$env:LOCALAPPDATA\Verre\logs\verre.log" -Tail 20
-              throw "settings with the control centre section exited with $($settings.ExitCode)"
+              throw "settings with the widgets section exited with $($settings.ExitCode)"
           }
           Stop-Process -Id $settings.Id
       - uses: actions/upload-artifact@v4
