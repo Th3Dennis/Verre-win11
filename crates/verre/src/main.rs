@@ -38,8 +38,8 @@ fn run() -> Result<()> {
     log::info!("starting in {mode:?} mode");
 
     match mode {
-        Mode::Shell => verre_shell::run(&config)?,
-        Mode::Settings => verre_settings::run(&config_path, &config),
+        Mode::Shell => verre_shell::run(&config_path, config)?,
+        Mode::Settings => verre_settings::run(config_path, config)?,
         Mode::Restore => verre_shell::restore()?,
     }
     Ok(())

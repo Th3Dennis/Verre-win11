@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### M1: Settings app, tray and autostart
+
+- Shell now runs an event driven Win32 message loop on a hidden `VerreShellMsg` window and stays resident.
+- Tray icon with Settings, Skin enabled, Restore Windows taskbar and Quit. Left click opens settings. The icon comes back after an Explorer restart.
+- IPC: `Verre.ConfigChanged`, `Verre.Enable`, `Verre.Disable` and `Verre.Quit` registered window messages. `WM_CLOSE` quits cleanly too.
+- egui settings app (`--settings`, single instance) with sidebar sections. General is fully working: skin switch, start with Windows, restore taskbar, open config and log folders, start the shell. Other sections are placeholders.
+- Autostart per user via `HKCU\...\Run\Verre`, honouring Task Manager's `StartupApproved\Run` state.
+- Own app and tray icon drawn in code.
+- Log level changes apply live on config reload.
+
 ### M0: Skeleton
 
 - Cargo workspace with `verre-core`, `verre-render`, `verre-shell`, `verre-settings` and the `verre` binary.
