@@ -358,11 +358,6 @@ jobs:
           Measure-Shell "weather only"
           (Get-Content $config -Raw) -replace 'calendar = false', 'calendar = true' | Set-Content $config
           Measure-Shell "widgets on"
-          $env:VERRE_EXP = "notext"
-          Measure-Shell "exp notext"
-          $env:VERRE_EXP = "nodate"
-          Measure-Shell "exp nodate"
-          $env:VERRE_EXP = ""
           Get-Content $log
           "Binary size: {0:N0} bytes" -f (Get-Item $exe).Length
       - name: Settings window smoke test
