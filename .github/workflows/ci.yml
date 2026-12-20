@@ -31,6 +31,7 @@ jobs:
           $exe = "target\release\verre.exe"
           $config = "$env:APPDATA\Verre\config.toml"
           $log = "$env:LOCALAPPDATA\Verre\logs\verre.log"
+          trap { if (Test-Path $log) { Get-Content $log }; break }
 
           $p = Start-Process $exe -ArgumentList "--restore" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "verre.exe --restore exited with $($p.ExitCode)" }

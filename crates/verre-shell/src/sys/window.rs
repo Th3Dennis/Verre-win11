@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 use verre_core::ipc::Message;
 use windows::core::{Error, Result, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::POWERBROADCAST_SETTING;
@@ -207,7 +207,10 @@ fn create(class: &str, wndproc: WndProc, ex_style: WINDOW_EX_STYLE) -> Result<HW
             ..Default::default()
         };
         if RegisterClassExW(&wc) == 0 {
-            return Err(Error::from_thread());
+            let error = Error::from_thread();
+            if error.code() != ERROR_CLASS_ALREADY_EXISTS.to_hresult() {
+                return Err(error);
+            }
         }
         CreateWindowExW(
             ex_style,
