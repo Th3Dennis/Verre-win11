@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use log::LevelFilter;
 use serde::{Deserialize, Serialize};
 
-pub const CURRENT_VERSION: u32 = 1;
+pub const CURRENT_VERSION: u32 = 2;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -124,7 +124,7 @@ impl Default for Dock {
             icon_size: 48,
             magnification: true,
             magnification_strength: 1.5,
-            auto_hide: false,
+            auto_hide: true,
             foreground_click: ClickAction::Minimize,
             pinned: [
                 r"%WINDIR%\explorer.exe",
@@ -239,8 +239,13 @@ impl Config {
             }
             Err(e) => return Err(io_err(path)(e)),
         };
-        match toml::from_str(&text) {
-            Ok(config) => Ok(config),
+        match toml::from_str::<Self>(&text) {
+            Ok(mut config) => {
+                if config.migrate() {
+                    config.save(path)?;
+                }
+                Ok(config)
+            }
             Err(e) => {
                 log::error!("broken config at {}: {e}", path.display());
                 let backup = path.with_extension("toml.bak");
@@ -250,6 +255,19 @@ impl Config {
                 Ok(config)
             }
         }
+    }
+
+    // Version 2 switched to the macOS look: see-through menu bar and a dock that hides itself
+    fn migrate(&mut self) -> bool {
+        if self.version >= CURRENT_VERSION {
+            return false;
+        }
+        if self.version < 2 {
+            self.menubar.transparent = true;
+            self.dock.auto_hide = true;
+        }
+        self.version = CURRENT_VERSION;
+        true
     }
 
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
@@ -305,6 +323,29 @@ mod tests {
         assert_eq!(config.menubar.height, 32);
         assert_eq!(config.dock, Dock::default());
         assert_eq!(config.version, CURRENT_VERSION);
+    }
+
+    #[test]
+    fn version_one_moves_to_macos_defaults() {
+        let dir = temp_dir("migrate");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let text = "version = 1\n[menubar]\ntransparent = false\n[dock]\nauto_hide = false\n";
+        fs::write(&path, text).unwrap();
+        let config = Config::load_or_create(&path).unwrap();
+        assert!(config.menubar.transparent);
+        assert!(config.dock.auto_hide);
+        assert_eq!(config.version, CURRENT_VERSION);
+        assert!(fs::read_to_string(&path).unwrap().contains("version = 2"));
+    }
+
+    #[test]
+    fn current_version_keeps_user_choices() {
+        let dir = temp_dir("keep");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(&path, "version = 2\n[dock]\nauto_hide = false\n").unwrap();
+        assert!(!Config::load_or_create(&path).unwrap().dock.auto_hide);
     }
 
     #[test]

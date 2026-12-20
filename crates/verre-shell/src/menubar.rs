@@ -5,7 +5,9 @@ use std::rc::Rc;
 
 use verre_core::config::{Appearance, Config, MenuBar as MenuBarConfig};
 use verre_core::theme;
-use verre_render::d2d::{Align, Canvas, Color, DrawError, Factory, Rect, Target, TextFormat};
+use verre_render::d2d::{
+    Align, Canvas, Color, DrawError, Factory, LayeredTarget, Rect, TextFormat,
+};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Shell::{ABN_FULLSCREENAPP, ABN_POSCHANGED};
 
@@ -99,10 +101,11 @@ impl Palette {
                     Color::rgba(1.0, 1.0, 1.0, 0.45)
                 }
             }),
+            // Fully see-through still needs a trace of alpha so clicks are not passed on
             background: if transparent {
-                Color::TRANSPARENT
+                Color::rgba(0.0, 0.0, 0.0, 0.01)
             } else {
-                base.with_alpha(tint.clamp(0.0, 1.0) * 0.3)
+                base.with_alpha(0.55 + tint.clamp(0.0, 1.0) * 0.4)
             },
             warning: Color::rgba(0.92, 0.26, 0.24, 1.0),
             charging: Color::rgba(0.25, 0.78, 0.38, 1.0),
@@ -173,7 +176,8 @@ fn volume_glyph(volume: sys::Volume) -> &'static str {
 
 pub struct MenuBar {
     hits: Vec<(Item, Rect)>,
-    target: Option<Target>,
+    target: Option<LayeredTarget>,
+    origin: (i32, i32),
     fonts: Fonts,
     factory: Rc<Factory>,
     audio: Option<sys::Audio>,
@@ -208,6 +212,7 @@ impl MenuBar {
         let mut bar = Self {
             hits: Vec::new(),
             target: None,
+            origin: (0, 0),
             fonts,
             factory,
             volume: audio.as_ref().and_then(sys::Audio::volume),
@@ -229,7 +234,6 @@ impl MenuBar {
         };
         bar.update_foreground();
         bar.update_clock();
-        bar.apply_backdrop();
         bar.place();
         log::info!("menu bar shown");
         Ok(bar)
@@ -243,18 +247,12 @@ impl MenuBar {
         self.config = config.menubar.clone();
         self.appearance = config.appearance.clone();
         self.dark = theme::is_dark(self.appearance.theme);
-        self.apply_backdrop();
         self.update_clock();
         if height_changed {
             self.place();
         }
-        self.window.window().invalidate();
+        self.paint();
         Ok(())
-    }
-
-    fn apply_backdrop(&self) {
-        self.window
-            .set_backdrop(!self.config.transparent, self.dark);
     }
 
     fn scale(&self) -> f32 {
@@ -269,15 +267,11 @@ impl MenuBar {
             (rc.right - rc.left).max(1) as u32,
             (rc.bottom - rc.top).max(1) as u32,
         );
-        let dpi = self.monitor.dpi as f32;
-        let resized = self
-            .target
-            .as_ref()
-            .is_some_and(|t| t.resize(self.size.0, self.size.1, dpi).is_ok());
-        if !resized {
+        self.origin = (rc.left, rc.top);
+        if self.target.as_ref().is_some_and(|t| t.size() != self.size) {
             self.target = None;
         }
-        self.window.window().invalidate();
+        self.paint();
     }
 
     fn update_foreground(&mut self) {
@@ -297,7 +291,7 @@ impl MenuBar {
             if name != self.app_name {
                 log::info!("foreground app: {name}");
                 self.app_name = name;
-                self.window.window().invalidate();
+                self.paint();
             }
         }
     }
@@ -314,7 +308,7 @@ impl MenuBar {
         self.window
             .window()
             .set_timer(sys::CLOCK_TIMER, 60_000u32.saturating_sub(elapsed) + 20);
-        self.window.window().invalidate();
+        self.paint();
     }
 
     pub fn handle(&mut self, event: Event, owner: HWND) -> Option<Action> {
@@ -329,29 +323,28 @@ impl MenuBar {
             Event::BarDpiChanged | Event::DisplayChanged => self.place(),
             Event::ThemeChanged => {
                 self.dark = theme::is_dark(self.appearance.theme);
-                self.apply_backdrop();
-                self.window.window().invalidate();
+                self.paint();
             }
             Event::ClockTick => self.update_clock(),
             Event::PowerChanged => {
                 self.battery = sys::battery();
-                self.window.window().invalidate();
+                self.paint();
             }
             Event::Foreground => self.update_foreground(),
             Event::NetworkChanged => {
                 self.network = sys::network();
-                self.window.window().invalidate();
+                self.paint();
             }
             Event::VolumeChanged => {
                 self.volume = self.audio.as_ref().and_then(sys::Audio::volume);
-                self.window.window().invalidate();
+                self.paint();
             }
             Event::AudioDeviceChanged => {
                 if let Some(audio) = &mut self.audio {
                     audio.reconnect();
                 }
                 self.volume = self.audio.as_ref().and_then(sys::Audio::volume);
-                self.window.window().invalidate();
+                self.paint();
             }
             _ => {}
         }
@@ -409,16 +402,17 @@ impl MenuBar {
     }
 
     fn paint(&mut self) {
+        if self.size.0 == 0 {
+            return;
+        }
         if self.target.is_none() {
-            match self.factory.target(
-                self.window.window().hwnd(),
-                self.size.0,
-                self.size.1,
-                self.monitor.dpi as f32,
-            ) {
+            match self
+                .factory
+                .layered(self.size.0, self.size.1, self.monitor.dpi as f32)
+            {
                 Ok(target) => self.target = Some(target),
                 Err(e) => {
-                    log::error!("failed to create render target: {e}");
+                    log::error!("failed to create menu bar surface: {e}");
                     return;
                 }
             }
@@ -430,18 +424,28 @@ impl MenuBar {
         );
         let items = self.layout();
         let Some(target) = &self.target else { return };
-        let result = target.draw(&self.factory, palette.background, |canvas| {
+        let scale = self.scale();
+        let full = Rect::new(
+            0.0,
+            0.0,
+            self.size.0 as f32 / scale,
+            self.size.1 as f32 / scale,
+        );
+        let result = target.draw(&self.factory, |canvas| {
+            canvas.fill_rounded_rect(full, 0.0, palette.background);
             for (item, rect) in &items {
                 self.draw_item(canvas, *item, *rect, &palette);
             }
         });
         self.hits = items;
         match result {
-            Ok(()) => {}
-            Err(DrawError::Recreate) => {
-                self.target = None;
-                self.window.window().invalidate();
+            Ok(()) => {
+                let hwnd = self.window.window().hwnd();
+                if let Err(e) = target.present(hwnd, self.origin.0, self.origin.1) {
+                    log::error!("menu bar present failed: {e}");
+                }
             }
+            Err(DrawError::Recreate) => self.target = None,
             Err(DrawError::Other(e)) => log::error!("menu bar draw failed: {e}"),
         }
     }

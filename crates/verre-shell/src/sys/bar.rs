@@ -1,14 +1,8 @@
 use windows::core::Result;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
-use windows::Win32::Graphics::Dwm::{
-    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW,
-    DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWINDOWATTRIBUTE,
-};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
 };
-use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::{
     SHAppBarMessage, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA,
@@ -49,18 +43,6 @@ pub fn primary_monitor() -> Monitor {
     }
 }
 
-pub(super) fn set_attribute<T>(hwnd: HWND, attribute: DWMWINDOWATTRIBUTE, value: &T) {
-    // SAFETY: value points to a T of the size passed along.
-    let _ = unsafe {
-        DwmSetWindowAttribute(
-            hwnd,
-            attribute,
-            value as *const T as *const _,
-            size_of::<T>() as u32,
-        )
-    };
-}
-
 // Top edge AppBar window, reserves its height so maximised windows stay below it
 pub struct BarWindow {
     window: OwnedWindow,
@@ -70,18 +52,7 @@ pub struct BarWindow {
 impl BarWindow {
     pub fn create(class: &str) -> Result<Self> {
         let window = create_bar_window(class)?;
-        let hwnd = window.hwnd();
-        let margins = MARGINS {
-            cxLeftWidth: -1,
-            cxRightWidth: -1,
-            cyTopHeight: -1,
-            cyBottomHeight: -1,
-        };
-        // SAFETY: extends the DWM frame of our own window.
-        unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins)? };
-        set_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_DONOTROUND);
-        set_attribute(hwnd, DWMWA_BORDER_COLOR, &DWMWA_COLOR_NONE);
-        let mut data = Self::data(hwnd);
+        let mut data = Self::data(window.hwnd());
         // SAFETY: data is a valid APPBARDATA for our window.
         let registered = unsafe { SHAppBarMessage(ABM_NEW, &mut data) } != 0;
         Ok(Self { window, registered })
@@ -99,17 +70,6 @@ impl BarWindow {
 
     pub fn window(&self) -> &OwnedWindow {
         &self.window
-    }
-
-    pub fn set_backdrop(&self, acrylic: bool, dark: bool) {
-        let hwnd = self.window.hwnd();
-        let backdrop = if acrylic {
-            DWMSBT_TRANSIENTWINDOW
-        } else {
-            DWMSBT_NONE
-        };
-        set_attribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &i32::from(dark));
-        set_attribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop);
     }
 
     // Returns the final rect in physical pixels

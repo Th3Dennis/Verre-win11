@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### See-through menu bar and hiding dock
+
+- Menu bar is now a per pixel alpha layered window, so the wallpaper shows through exactly instead of a DWM frame. The non transparent mode draws a tinted bar until the blur work in M6.
+- Dock hides by default and slides up when the mouse touches the bottom edge. It no longer reserves screen space in that mode.
+- Config version 2: existing configs switch to the transparent menu bar and the auto hiding dock once; later choices are kept.
+
 ### macOS 27 style
 
 - Dock drawn as a glass panel: translucent base, vertical sheen, bright rim fading downwards, rounder corners, floating 8 px above the screen edge, pill shaped app labels.

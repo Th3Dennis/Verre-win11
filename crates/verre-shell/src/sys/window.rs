@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use verre_core::ipc::Message;
 use windows::core::{Error, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
+use windows::Win32::Graphics::Gdi::ValidateRect;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::POWERBROADCAST_SETTING;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -343,11 +343,6 @@ impl OwnedWindow {
         unsafe { GetDpiForWindow(self.0) }
     }
 
-    pub fn invalidate(&self) {
-        // SAFETY: the window handle is owned by self and still alive.
-        let _ = unsafe { InvalidateRect(Some(self.0), None, false) };
-    }
-
     pub fn set_timer(&self, id: usize, ms: u32) {
         // SAFETY: the timer is bound to our own window and killed on drop.
         unsafe { SetTimer(Some(self.0), id, ms, None) };
@@ -405,7 +400,7 @@ pub fn create_bar_window(class: &str) -> Result<OwnedWindow> {
     create(
         class,
         bar_wndproc,
-        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
     )
     .inspect(|hwnd| allow_from_explorer(*hwnd, APPBAR_CALLBACK))
     .map(OwnedWindow)
