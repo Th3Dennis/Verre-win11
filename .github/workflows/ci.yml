@@ -429,9 +429,79 @@ jobs:
               throw "settings with the appearance section exited with $($settings.ExitCode)"
           }
           Stop-Process -Id $settings.Id
+      - name: Installer
+        shell: pwsh
+        run: |
+          trap { "Failed: $_"; $log = "$env:LOCALAPPDATA\Verre\logs\verre.log"; if (Test-Path $log) { Get-Content $log -Tail 30 }; break }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          $version = ((cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq "verre").version
+          & $iscc /Qp "/DAppVersion=$version" installer\verre.iss
+          if ($LASTEXITCODE -ne 0) { throw "iscc exited with $LASTEXITCODE" }
+          $setup = Get-Item "target\installer\verre-setup-$version.exe"
+          "Installer {0}: {1:N0} bytes" -f $setup.Name, $setup.Length
+
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class Probe {
+              [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string cls, string title);
+              [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+              public static bool Taskbar() { return IsWindowVisible(FindWindowW("Shell_TrayWnd", null)); }
+              public static bool Shell() { return FindWindowW("VerreShellMsg", null) != IntPtr.Zero; }
+          }
+          "@
+          function Wait-For($what, [scriptblock]$check) {
+              for ($i = 0; $i -lt 60 -and -not (& $check); $i++) { Start-Sleep -Milliseconds 500 }
+              if (-not (& $check)) { throw "timed out waiting for $what" }
+          }
+          $app = "$env:LOCALAPPDATA\Programs\Verre"
+          $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+          function Install {
+              $p = Start-Process $setup.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/TASKS=autostart" -Wait -PassThru
+              if ($p.ExitCode -ne 0) { throw "setup exited with $($p.ExitCode)" }
+          }
+
+          Install
+          if (-not (Test-Path "$app\verre.exe")) { throw "verre.exe was not installed" }
+          "Autostart entry: $((Get-ItemProperty $run).Verre)"
+          if (-not (Get-ItemProperty $run -Name Verre -ErrorAction SilentlyContinue)) { throw "autostart entry missing" }
+          $entry = Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall" | Where-Object { $_.GetValue("DisplayName") -eq "Verre" }
+          if (-not $entry) { throw "no uninstall entry" }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Verre.lnk")) { throw "start menu shortcut missing" }
+
+          Start-Process "$app\verre.exe"
+          Wait-For "the installed shell" { [Probe]::Shell() -and -not [Probe]::Taskbar() }
+          "Installed shell is running, taskbar hidden"
+
+          # Installing over a running copy quits it first so the exe can be replaced
+          Install
+          Wait-For "the shell to quit for the upgrade" { -not [Probe]::Shell() -and [Probe]::Taskbar() }
+          "Upgrade install closed the shell and restored the taskbar"
+
+          Start-Process "$app\verre.exe"
+          Wait-For "the shell after the upgrade" { [Probe]::Shell() -and -not [Probe]::Taskbar() }
+          # The upgrade rewrote the uninstall key, so read it again
+          $uninstaller = (Get-ItemProperty $entry.PSPath).UninstallString.Trim('"')
+          "Uninstaller: $uninstaller"
+          Start-Process $uninstaller -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait
+          Wait-For "the files to be removed" { -not (Test-Path "$app\verre.exe") }
+          if ([Probe]::Shell()) { throw "shell still running after uninstall" }
+          if (-not [Probe]::Taskbar()) { throw "uninstall did not restore the taskbar" }
+          if (Get-ItemProperty $run -Name Verre -ErrorAction SilentlyContinue) { throw "uninstall left the autostart entry" }
+          "Uninstall removed the files and the autostart entry and restored the taskbar"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: smoke
           path: "*.png"
           if-no-files-found: ignore
+      - name: Portable zip
+        shell: pwsh
+        run: Compress-Archive -Path target\release\verre.exe, LICENSE, README.md -DestinationPath target\installer\verre-portable.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verre-packages
+          path: |
+            target/installer/*.exe
+            target/installer/*.zip

@@ -2,9 +2,13 @@
 
 use std::io::Write;
 use std::process::ExitCode;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
+use verre_core::autostart::Autostart;
 use verre_core::config::Config;
+use verre_core::ipc::Message;
 use verre_core::{logging, paths};
 
 #[derive(Debug, PartialEq)]
@@ -12,6 +16,8 @@ enum Mode {
     Shell,
     Settings(Option<String>),
     Restore,
+    Quit,
+    Uninstall,
     Widgets,
 }
 
@@ -22,6 +28,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode> {
         let next = match arg.as_str() {
             "--settings" => Mode::Settings(args.next_if(|a| !a.starts_with("--"))),
             "--restore" => Mode::Restore,
+            "--quit" => Mode::Quit,
+            "--uninstall" => Mode::Uninstall,
             "--widgets" => Mode::Widgets,
             other => bail!("unknown argument: {other}"),
         };
@@ -52,8 +60,30 @@ fn run() -> Result<()> {
         Mode::Shell => verre_shell::run(&config_path, config)?,
         Mode::Settings(section) => verre_settings::run(config_path, config, section.as_deref())?,
         Mode::Restore => verre_shell::restore()?,
+        Mode::Quit => quit_shell(),
+        Mode::Uninstall => uninstall()?,
         Mode::Widgets => {}
     }
+    Ok(())
+}
+
+fn quit_shell() {
+    if verre_shell::send(Message::Quit) {
+        let start = Instant::now();
+        while verre_shell::is_running() && start.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+// Run by the uninstaller before it deletes the files
+fn uninstall() -> Result<()> {
+    quit_shell();
+    verre_shell::restore()?;
+    Autostart::default()
+        .disable()
+        .context("failed to remove the autostart entry")?;
+    log::info!("prepared for uninstall");
     Ok(())
 }
 
@@ -86,6 +116,8 @@ mod tests {
         );
         assert_eq!(parse(&["--restore"]).unwrap(), Mode::Restore);
         assert_eq!(parse(&["--widgets"]).unwrap(), Mode::Widgets);
+        assert_eq!(parse(&["--uninstall"]).unwrap(), Mode::Uninstall);
+        assert_eq!(parse(&["--quit"]).unwrap(), Mode::Quit);
     }
 
     #[test]
