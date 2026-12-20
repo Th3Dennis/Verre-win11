@@ -4,4 +4,4 @@ Measured on the release build. Budget: 0 % idle CPU, under 30 MB working set, bi
 
 | Milestone | Binary size | Idle CPU | Working set | Notes |
 |---|---|---|---|---|
-| M0 | BINSIZE | n/a | n/a | Shell exits right after startup, no resident process yet |
+| M0 | 571 KB | n/a | n/a | Shell exits right after startup, no resident process yet |
