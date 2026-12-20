@@ -111,6 +111,14 @@ jobs:
               "Screenshot ${path} (base64 PNG):"
               [Convert]::ToBase64String([IO.File]::ReadAllBytes($path))
           }
+          function Get-Pixel($x, $y) {
+              $bitmap = New-Object System.Drawing.Bitmap 1, 1
+              [System.Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($x, $y, 0, 0, $bitmap.Size)
+              $bitmap.GetPixel(0, 0)
+          }
+          function Get-ColorDistance($a, $b) {
+              [Math]::Max([Math]::Max([Math]::Abs($a.R - $b.R), [Math]::Abs($a.G - $b.G)), [Math]::Abs($a.B - $b.B))
+          }
           function Send-Verre($name) {
               if (-not [Ipc]::Send($name)) { throw "could not post $name to the shell" }
               Start-Sleep -Seconds 1
@@ -160,13 +168,18 @@ jobs:
           "Menu bar: {0},{1} to {2},{3}, work area top {4}" -f $bar.Left, $bar.Top, $bar.Right, $bar.Bottom, $work.Top
           if ($bar.Bottom -le $bar.Top) { throw "menu bar window missing" }
           if ($work.Top -lt $bar.Bottom) { throw "work area does not start below the menu bar" }
+          $barX = [int]($screen.Width / 2)
+          $inside = Get-Pixel $barX ([int](($bar.Top + $bar.Bottom) / 2))
+          $below = Get-Pixel $barX ($bar.Bottom + 3)
+          "Menu bar pixel {0}, wallpaper below {1}" -f $inside, $below
+          if ((Get-ColorDistance $inside $below) -gt 16) { throw "menu bar is not see-through" }
           function Assert-Dock {
               $dock = [Ipc]::DockRect()
               $work = [Ipc]::WorkArea()
               Write-Host ("Dock: {0},{1} to {2},{3}, work area bottom {4}, screen bottom {5}" -f $dock.Left, $dock.Top, $dock.Right, $dock.Bottom, $work.Bottom, $screen.Bottom)
               if ($dock.Right -le $dock.Left) { throw "dock window missing" }
               if ($dock.Bottom -ne $screen.Bottom) { throw "dock is not at the bottom edge" }
-              if ($work.Bottom -ge $screen.Bottom) { throw "work area does not end above the dock" }
+              if ($work.Bottom -ne $screen.Bottom) { throw "an auto hiding dock must not reserve screen space" }
               $dock
           }
           Assert-Dock | Out-Null
@@ -185,6 +198,16 @@ jobs:
           $dock = Assert-Dock
           $iconX = $dock.Right - 80
           $iconY = $dock.Bottom - 37
+          $probeX = $iconX
+          $probeY = $iconY
+          $hidden = Get-Pixel $probeX $probeY
+          Save-Screenshot "$PWD\dock-hidden.png" 200 ($screen.Bottom - 200)
+          # The dock hides itself; touching the bottom edge brings it back
+          [Ipc]::SetCursorPos($iconX, $screen.Bottom - 1) | Out-Null
+          Start-Sleep -Seconds 1
+          $revealed = Get-Pixel $probeX $probeY
+          "Dock probe hidden {0}, revealed {1}" -f $hidden, $revealed
+          if ((Get-ColorDistance $hidden $revealed) -lt 8) { throw "dock did not appear when hovering the bottom edge" }
           [Ipc]::Click($iconX, $iconY)
           Start-Sleep -Seconds 1
           Save-Screenshot "$PWD\dock.png" 200 ($screen.Bottom - 200)
@@ -193,7 +216,10 @@ jobs:
           Start-Sleep -Seconds 1
           if ([Ipc]::IsIconic($notepad.MainWindowHandle)) { throw "clicking a minimised app in the dock did not restore it" }
           [Ipc]::SetCursorPos($screen.Width / 2, $screen.Height / 2) | Out-Null
-          Start-Sleep -Seconds 1
+          Start-Sleep -Seconds 2
+          $gone = Get-Pixel $probeX $probeY
+          "Dock probe after leaving {0}" -f $gone
+          if ((Get-ColorDistance $hidden $gone) -gt 8) { throw "dock did not hide again after the mouse left" }
           Save-Screenshot "$PWD\dock-rest.png" 200 ($screen.Bottom - 200)
           Save-Screenshot "$PWD\desktop.png" $screen.Height
 
