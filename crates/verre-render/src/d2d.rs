@@ -10,8 +10,8 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_CAP_STYLE_ROUND,
     D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
     D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LINE_JOIN_ROUND, D2D1_PRESENT_OPTIONS_NONE,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT,
+    D2D1_STROKE_STYLE_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
@@ -234,7 +234,12 @@ impl Factory {
         };
         // SAFETY: the DC and bitmap are owned by the returned LayeredTarget and released in its Drop.
         unsafe {
-            let dc_rt = self.d2d.CreateDCRenderTarget(&target_properties(dpi))?;
+            // Software rendering avoids a second Direct3D device for this small surface
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                ..target_properties(dpi)
+            };
+            let dc_rt = self.d2d.CreateDCRenderTarget(&props)?;
             let target = Target::new(<&ID2D1RenderTarget>::from(&dc_rt).clone(), None)?;
             let dc = CreateCompatibleDC(None);
             let mut bits = std::ptr::null_mut();
