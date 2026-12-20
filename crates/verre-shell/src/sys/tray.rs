@@ -25,8 +25,8 @@ fn icon_resource(rgba: &[u8], size: u32) -> Vec<u8> {
     bytes.extend(32u16.to_le_bytes());
     bytes.extend([0u8; 24]);
     for row in rgba.chunks_exact(size as usize * 4).rev() {
-        for px in row.chunks_exact(4) {
-            bytes.extend([px[2], px[1], px[0], px[3]]);
+        for [r, g, b, a] in row.as_chunks::<4>().0 {
+            bytes.extend([*b, *g, *r, *a]);
         }
     }
     bytes.resize(bytes.len() + mask_len, 0);
