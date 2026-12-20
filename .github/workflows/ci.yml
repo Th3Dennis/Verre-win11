@@ -31,7 +31,7 @@ jobs:
           $exe = "target\release\verre.exe"
           $config = "$env:APPDATA\Verre\config.toml"
           $log = "$env:LOCALAPPDATA\Verre\logs\verre.log"
-          trap { if (Test-Path $log) { Get-Content $log }; break }
+          trap { "Failed: $_"; if (Test-Path $log) { Get-Content $log }; break }
 
           $p = Start-Process $exe -ArgumentList "--restore" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "verre.exe --restore exited with $($p.ExitCode)" }
@@ -57,6 +57,18 @@ jobs:
                   return SetForegroundWindow(hwnd);
               }
               [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+              [StructLayout(LayoutKind.Sequential)] struct APPBARDATA { public int cbSize; public IntPtr hWnd; public uint msg; public uint edge; public RECT rc; public IntPtr lParam; }
+              [DllImport("shell32.dll")] static extern UIntPtr SHAppBarMessage(uint msg, ref APPBARDATA data);
+              [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+              public static uint TaskbarState() {
+                  APPBARDATA data = new APPBARDATA();
+                  data.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
+                  return (uint)SHAppBarMessage(4, ref data);
+              }
+              public static bool TaskbarVisible() {
+                  IntPtr hwnd = FindWindowW("Shell_TrayWnd", null);
+                  return hwnd != IntPtr.Zero && IsWindowVisible(hwnd);
+              }
               public static bool Send(string name) {
                   IntPtr hwnd = FindWindowW("VerreShellMsg", null);
                   return hwnd != IntPtr.Zero && PostMessageW(hwnd, RegisterWindowMessageW(name), IntPtr.Zero, IntPtr.Zero);
@@ -92,17 +104,37 @@ jobs:
               if ((Get-Content $config -Raw) -notmatch "\[general\]\s+enabled = $value") { throw "expected general.enabled = $value" }
           }
 
-          $shell = Start-Process $exe -PassThru
-          Start-Sleep -Seconds 2
-          if ($shell.HasExited) { throw "shell exited early with $($shell.ExitCode)" }
+          $stateFile = "$env:APPDATA\Verre\taskbar.toml"
+          $original = [Ipc]::TaskbarState()
+          "Original taskbar state: $original"
+          if (-not [Ipc]::TaskbarVisible()) { throw "taskbar not visible before the test" }
+          function Assert-Taskbar($visible) {
+              "Taskbar visible {0}, state {1}, state file {2}" -f [Ipc]::TaskbarVisible(), [Ipc]::TaskbarState(), (Test-Path $stateFile)
+              if ([Ipc]::TaskbarVisible() -ne $visible) { throw "expected taskbar visible = $visible" }
+              if ($visible) {
+                  if ([Ipc]::TaskbarState() -ne $original) { throw "taskbar state $([Ipc]::TaskbarState()) is not the original $original" }
+                  if (Test-Path $stateFile) { throw "taskbar state file left behind" }
+              } elseif (-not (Test-Path $stateFile)) { throw "taskbar hidden without a state file" }
+          }
+          function Start-Shell {
+              $p = Start-Process $exe -PassThru
+              Start-Sleep -Seconds 2
+              if ($p.HasExited) { throw "shell exited early with $($p.ExitCode)" }
+              $p
+          }
+
+          $shell = Start-Shell
+          Assert-Taskbar $false
           $second = Start-Process $exe -Wait -PassThru
           if ($second.ExitCode -ne 0) { throw "second shell instance exited with $($second.ExitCode)" }
           if ($shell.HasExited) { throw "second instance stopped the first one" }
 
           Send-Verre "Verre.Disable"
           Assert-Enabled $false
+          Assert-Taskbar $true
           Send-Verre "Verre.Enable"
           Assert-Enabled $true
+          Assert-Taskbar $false
           Send-Verre "Verre.ConfigChanged"
           if ((Get-Content $log -Raw) -notmatch "config reloaded") { throw "shell did not reload the config" }
 
@@ -131,11 +163,41 @@ jobs:
           if ($idle -gt 0.1) { throw "shell is not idle" }
           Stop-Process -Id $notepad.Id
 
+          "Restarting Explorer"
+          Stop-Process -Name explorer -Force
+          Start-Sleep -Seconds 3
+          if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer }
+          for ($i = 0; $i -lt 40 -and -not (Get-Process explorer -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
+          Start-Sleep -Seconds 5
+          Assert-Taskbar $false
+
           Send-Verre "Verre.Quit"
           if (-not $shell.WaitForExit(5000)) { throw "shell did not quit" }
           if ($shell.ExitCode -ne 0) { throw "shell exited with $($shell.ExitCode)" }
           Start-Sleep -Seconds 1
+          Assert-Taskbar $true
           if ([Ipc]::WorkArea().Top -ne 0) { throw "menu bar space was not released on quit" }
+
+          "Hard kill, then --restore"
+          $shell = Start-Shell
+          Assert-Taskbar $false
+          Stop-Process -Id $shell.Id -Force
+          Start-Sleep -Seconds 1
+          $p = Start-Process $exe -ArgumentList "--restore" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "--restore exited with $($p.ExitCode)" }
+          Assert-Taskbar $true
+
+          "Hard kill, then start again"
+          $shell = Start-Shell
+          Stop-Process -Id $shell.Id -Force
+          Start-Sleep -Seconds 1
+          $shell = Start-Shell
+          if ((Get-Content $log -Raw) -notmatch "previous run did not restore the taskbar") { throw "unclean exit was not detected" }
+          Assert-Taskbar $false
+          Send-Verre "Verre.Quit"
+          if (-not $shell.WaitForExit(5000)) { throw "shell did not quit" }
+          Start-Sleep -Seconds 1
+          Assert-Taskbar $true
           Get-Content $log
           "Binary size: {0:N0} bytes" -f (Get-Item $exe).Length
       - name: Settings window smoke test

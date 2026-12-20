@@ -175,8 +175,14 @@ impl App {
         ui.add_space(12.0);
 
         if ui.button("Restore Windows taskbar now").clicked() {
-            let result = verre_shell::restore();
-            self.report("Restoring the taskbar", result);
+            // A running shell would hide it again, so turn the skin off through it
+            if running {
+                self.config.general.enabled = false;
+                self.save(Message::Disable);
+            } else {
+                let result = verre_shell::restore();
+                self.report("Restoring the taskbar", result);
+            }
         }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
