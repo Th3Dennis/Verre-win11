@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### M5: Control Centre
+
+- Glass panel below the menu bar on the right with tiles packed on a four column grid: Wi-Fi and Bluetooth (`Windows.Devices.Radios`, network name), Now Playing (media session with previous, play or pause, next), Focus (opens the notification settings), Dark Mode (registry plus `ImmersiveColorSet` broadcast), Battery, Display brightness (WMI or DDC/CI, hidden when neither works), Sound slider with mute and an optional output device line.
+- Opens from the Wi-Fi, volume, battery and Control Centre items in the menu bar, the `Win+Alt+C` hotkey and the `Verre.ToggleControlCenter` message. Closes on Esc or focus loss.
+- Radios, media sessions, brightness and audio objects exist only while the panel is open. Tiles follow external changes through callbacks.
+- Control Centre settings: show or hide each tile, change the shortcut. A shortcut owned by another app is refused in settings and reported in the tray tip.
+
 ### See-through menu bar and hiding dock
 
 - Menu bar is now a per pixel alpha layered window, so the wallpaper shows through exactly instead of a DWM frame. The non transparent mode draws a tinted bar until the blur work in M6.
