@@ -570,7 +570,7 @@ impl MenuBar {
             action(MENU_LOCK, "Lock Screen"),
             action(MENU_LOG_OUT, "Log Out..."),
         ];
-        let choice = sys::popup_menu(owner, x, y, &items, None)
+        let choice = sys::popup_menu(owner, x, y, &items, None, false)
             .inspect_err(|e| log::error!("logo menu failed: {e}"))
             .ok()
             .flatten()?;

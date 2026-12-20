@@ -24,6 +24,7 @@ pub struct Monitor {
     pub left: i32,
     pub top: i32,
     pub right: i32,
+    pub bottom: i32,
     pub dpi: u32,
 }
 
@@ -43,11 +44,12 @@ pub fn primary_monitor() -> Monitor {
         left: info.rcMonitor.left,
         top: info.rcMonitor.top,
         right: info.rcMonitor.right,
+        bottom: info.rcMonitor.bottom,
         dpi,
     }
 }
 
-fn set_attribute<T>(hwnd: HWND, attribute: DWMWINDOWATTRIBUTE, value: &T) {
+pub(super) fn set_attribute<T>(hwnd: HWND, attribute: DWMWINDOWATTRIBUTE, value: &T) {
     // SAFETY: value points to a T of the size passed along.
     let _ = unsafe {
         DwmSetWindowAttribute(

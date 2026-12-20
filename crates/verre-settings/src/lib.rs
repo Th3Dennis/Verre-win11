@@ -5,7 +5,7 @@ use std::{env, fs};
 
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily, IconData, RichText};
 use verre_core::autostart::{self, Autostart};
-use verre_core::config::Config;
+use verre_core::config::{ClickAction, Config, PinnedApp};
 use verre_core::ipc::{self, Message};
 use verre_core::paths;
 use verre_shell::ShellError;
@@ -53,10 +53,9 @@ impl Section {
 
     fn milestone(self) -> Option<&'static str> {
         match self {
-            Self::Dock => Some("M4"),
             Self::ControlCenter => Some("M5"),
             Self::Appearance => Some("M6"),
-            Self::General | Self::MenuBar | Self::About => None,
+            Self::General | Self::MenuBar | Self::Dock | Self::About => None,
         }
     }
 }
@@ -68,6 +67,7 @@ struct App {
     section: Section,
     autostart: Autostart,
     notice: Option<String>,
+    new_pin: String,
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {
@@ -87,6 +87,7 @@ impl App {
             section: Section::General,
             autostart: Autostart::default(),
             notice: None,
+            new_pin: String::new(),
         }
     }
 
@@ -237,6 +238,99 @@ impl App {
         }
     }
 
+    fn dock(&mut self, ui: &mut egui::Ui) {
+        let dock = &mut self.config.dock;
+        let mut changed = ui.checkbox(&mut dock.enabled, "Show dock").changed();
+        ui.add_enabled_ui(dock.enabled, |ui| {
+            ui.add_space(8.0);
+            let size = ui.add(egui::Slider::new(&mut dock.icon_size, 32..=96).text("Icon size"));
+            changed |= size.drag_stopped() || (size.changed() && !size.dragged());
+            changed |= ui
+                .checkbox(&mut dock.magnification, "Magnify icons on hover")
+                .changed();
+            ui.add_enabled_ui(dock.magnification, |ui| {
+                let strength = ui.add(
+                    egui::Slider::new(&mut dock.magnification_strength, 1.1..=2.0)
+                        .text("Magnification"),
+                );
+                changed |= strength.drag_stopped() || (strength.changed() && !strength.dragged());
+            });
+            changed |= ui
+                .checkbox(&mut dock.auto_hide, "Automatically hide and show the dock")
+                .changed();
+            ui.add_space(12.0);
+            ui.label(RichText::new("Clicking the app in front").strong());
+            for (value, label) in [
+                (ClickAction::Minimize, "Minimises it"),
+                (ClickAction::Activate, "Switches between its windows"),
+            ] {
+                changed |= ui
+                    .radio_value(&mut dock.foreground_click, value, label)
+                    .changed();
+            }
+            ui.add_space(12.0);
+            ui.label(RichText::new("Pinned apps").strong());
+            let count = dock.pinned.len();
+            let mut edit = None;
+            for (i, app) in dock.pinned.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(i > 0, egui::Button::new("Up")).clicked() {
+                        edit = Some((i, Some(i - 1)));
+                    }
+                    if ui.add_enabled(i + 1 < count, egui::Button::new("Down")).clicked() {
+                        edit = Some((i, Some(i + 1)));
+                    }
+                    if ui.button("Remove").clicked() {
+                        edit = Some((i, None));
+                    }
+                    ui.label(app.path.display().to_string());
+                });
+            }
+            match edit {
+                Some((i, Some(j))) => dock.pinned.swap(i, j),
+                Some((i, None)) => drop(dock.pinned.remove(i)),
+                None => {}
+            }
+            changed |= edit.is_some();
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.new_pin)
+                        .hint_text("Path to an .exe or .lnk file")
+                        .desired_width(320.0),
+                );
+                let path = self.new_pin.trim().trim_matches('"');
+                if ui.button("Add").clicked() && !path.is_empty() {
+                    dock.pinned.push(PinnedApp {
+                        path: path.into(),
+                        args: None,
+                    });
+                    self.new_pin.clear();
+                    changed = true;
+                }
+            });
+            ui.label(
+                RichText::new(
+                    "Files dropped on this window are pinned too. Drag icons in the dock to reorder them, or out of it to remove them.",
+                )
+                .weak(),
+            );
+        });
+        let dropped: Vec<PathBuf> = ui.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_owned())
+                .collect()
+        });
+        for path in dropped {
+            dock.pinned.push(PinnedApp { path, args: None });
+            changed = true;
+        }
+        if changed {
+            self.save(Message::ConfigChanged);
+        }
+    }
+
     fn about(&mut self, ui: &mut egui::Ui) {
         ui.label(format!("Verre {}", env!("CARGO_PKG_VERSION")));
         ui.label("A macOS style shell skin for Windows 11.");
@@ -274,6 +368,7 @@ impl eframe::App for App {
             match (self.section, self.section.milestone()) {
                 (Section::General, _) => self.general(ui),
                 (Section::MenuBar, _) => self.menu_bar(ui),
+                (Section::Dock, _) => self.dock(ui),
                 (Section::About, _) => self.about(ui),
                 (_, Some(milestone)) => {
                     ui.label(
