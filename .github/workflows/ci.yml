@@ -204,16 +204,16 @@ jobs:
           }
           Assert-Dock | Out-Null
 
-          $widgets = [Ipc]::WidgetRect()
-          Write-Host ("Widgets: {0},{1} to {2},{3}" -f $widgets.Left, $widgets.Top, $widgets.Right, $widgets.Bottom)
-          if ($widgets.Right -le $widgets.Left) { throw "widgets window missing" }
-          if ($widgets.Top -lt $bar.Bottom) { throw "widgets overlap the menu bar" }
           # The widgets were created again by Disable and Enable, so wait for the newest instance's fetch
           function Get-Count($pattern) { @(Select-String -Path $log -Pattern $pattern).Count }
           for ($i = 0; $i -lt 60 -and (Get-Count "weather (updated|fetch failed)") -lt (Get-Count "widgets shown"); $i++) { Start-Sleep -Milliseconds 500 }
           $weatherLine = (Select-String -Path $log -Pattern "weather (updated|fetch failed)" | Select-Object -Last 1).Line
           if (-not $weatherLine) { throw "weather widget never finished a fetch" }
           "Weather: $weatherLine"
+          $widgets = [Ipc]::WidgetRect()
+          Write-Host ("Widgets: {0},{1} to {2},{3}" -f $widgets.Left, $widgets.Top, $widgets.Right, $widgets.Bottom)
+          if ($widgets.Right -le $widgets.Left) { throw "widgets window missing" }
+          if ($widgets.Top -lt $bar.Bottom) { throw "widgets overlap the menu bar" }
           (New-Object -ComObject Shell.Application).MinimizeAll()
           Start-Sleep -Seconds 2
           if ([Ipc]::WidgetRect().Right -le 0) { throw "widgets disappeared with show desktop" }
