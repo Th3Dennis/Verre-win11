@@ -45,7 +45,7 @@ const FOREGROUND_CHANGED: u32 = WM_APP + 6;
 const TASKBAR_SHOWN: u32 = WM_APP + 7;
 const WINDOWS_CHANGED: u32 = WM_APP + 8;
 const CONTROLS_CHANGED: u32 = WM_APP + 9;
-const WEATHER_READY: u32 = WM_APP + 10;
+const WIDGETS_READY: u32 = WM_APP + 10;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 pub const CLOCK_TIMER: usize = 1;
 
@@ -84,7 +84,7 @@ pub enum Event {
     AudioDeviceChanged,
     WindowsChanged,
     ControlsChanged,
-    WeatherReady,
+    WidgetsReady,
     WidgetTimer(usize),
     Hotkey(i32),
     Dock(Input),
@@ -148,7 +148,7 @@ fn translate_main(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Event> {
         FOREGROUND_CHANGED => Some(Event::Foreground),
         TASKBAR_SHOWN => Some(Event::TaskbarShown),
         CONTROLS_CHANGED => Some(Event::ControlsChanged),
-        WEATHER_READY => Some(Event::WeatherReady),
+        WIDGETS_READY => Some(Event::WidgetsReady),
         WM_HOTKEY => Some(Event::Hotkey(wparam.0 as i32)),
         WINDOWS_CHANGED => {
             WINDOWS_PENDING.store(false, Ordering::Release);
@@ -508,8 +508,8 @@ pub fn notify_foreground_changed() {
     post_to_main(FOREGROUND_CHANGED);
 }
 
-pub fn notify_weather_ready() {
-    post_to_main(WEATHER_READY);
+pub fn notify_widgets_ready() {
+    post_to_main(WIDGETS_READY);
 }
 
 // Widgets stay under every other window and let the mouse through to the desktop

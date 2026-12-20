@@ -37,9 +37,9 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "verre.exe --restore exited with $($p.ExitCode)" }
           if (-not (Test-Path $config)) { throw "config.toml was not created" }
           (Get-Content $config -Raw) -replace 'log_level = "\w+"', 'log_level = "INFO"' -replace 'city = ""', 'city = "Zurich"' -replace 'latitude = 0\.0', 'latitude = 47.3667' -replace 'longitude = 0\.0', 'longitude = 8.55' | Set-Content $config
-          $fetch = Start-Process $exe -ArgumentList "--fetch", "https://api.open-meteo.com/v1/forecast?latitude=47.3667&longitude=8.55&current=temperature_2m" -Wait -PassThru -RedirectStandardOutput "$PWD\fetch.txt" -RedirectStandardError "$PWD\fetch-err.txt"
-          "curl: $(curl.exe -sS -m 15 "https://api.open-meteo.com/v1/forecast?latitude=47.3667&longitude=8.55&current=temperature_2m" 2>&1)"
-          "Fetch helper exit code $($fetch.ExitCode): $(Get-Content "$PWD\fetch.txt" -Raw) $(Get-Content "$PWD\fetch-err.txt" -Raw)"
+          $helper = Start-Process $exe -ArgumentList "--widgets" -Wait -PassThru -RedirectStandardOutput "$PWD\frame.bin" -RedirectStandardError "$PWD\frame-err.txt"
+          "Widget helper exit code {0}, {1:N0} bytes {2}" -f $helper.ExitCode, (Get-Item "$PWD\frame.bin").Length, (Get-Content "$PWD\frame-err.txt" -Raw)
+          if ($helper.ExitCode -ne 0 -or (Get-Item "$PWD\frame.bin").Length -lt 1000) { throw "widget helper did not produce a frame" }
 
           Add-Type @"
           using System;
@@ -352,11 +352,7 @@ jobs:
           }
           (Get-Content $config -Raw) -replace '(\[widgets\]\s+enabled = )true', '${1}false' | Set-Content $config
           Measure-Shell "widgets off"
-          (Get-Content $config -Raw) -replace '(\[widgets\]\s+enabled = )false', '${1}true' -replace 'weather = true', 'weather = false' | Set-Content $config
-          Measure-Shell "calendar only"
-          (Get-Content $config -Raw) -replace 'weather = false', 'weather = true' -replace 'calendar = true', 'calendar = false' | Set-Content $config
-          Measure-Shell "weather only"
-          (Get-Content $config -Raw) -replace 'calendar = false', 'calendar = true' | Set-Content $config
+          (Get-Content $config -Raw) -replace '(\[widgets\]\s+enabled = )false', '${1}true' | Set-Content $config
           Measure-Shell "widgets on"
           Get-Content $log
           "Binary size: {0:N0} bytes" -f (Get-Item $exe).Length

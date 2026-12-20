@@ -1,5 +1,6 @@
+use crate::surface::Surface;
 use windows::core::{Result, HSTRING};
-use windows::Win32::Foundation::{COLORREF, D2DERR_RECREATE_TARGET, HWND, POINT, RECT, SIZE};
+use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN,
     D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
@@ -22,12 +23,6 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, AC_SRC_ALPHA,
-    AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC,
-    HGDIOBJ,
-};
-use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
 use windows_numerics::Vector2;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -242,42 +237,14 @@ impl Factory {
 
     // Render target backed by a DIB section, presented with UpdateLayeredWindow for per pixel alpha
     pub fn layered(&self, width: u32, height: u32, dpi: f32) -> Result<LayeredTarget> {
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width as i32,
-                biHeight: -(height as i32),
-                biPlanes: 1,
-                biBitCount: 32,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        // SAFETY: the DC and bitmap are owned by the returned LayeredTarget and released in its Drop.
-        unsafe {
-            let dc_rt = self.d2d.CreateDCRenderTarget(&target_properties(dpi))?;
-            let target = Target::new(<&ID2D1RenderTarget>::from(&dc_rt).clone(), None)?;
-            let dc = CreateCompatibleDC(None);
-            let mut bits = std::ptr::null_mut();
-            let bitmap = match CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0)
-            {
-                Ok(bitmap) => bitmap,
-                Err(e) => {
-                    let _ = DeleteDC(dc);
-                    return Err(e);
-                }
-            };
-            let old = SelectObject(dc, bitmap.into());
-            Ok(LayeredTarget {
-                target,
-                dc_rt,
-                dc,
-                bitmap,
-                old,
-                width,
-                height,
-            })
-        }
+        // SAFETY: plain factory call, the render target is owned by the returned LayeredTarget.
+        let dc_rt = unsafe { self.d2d.CreateDCRenderTarget(&target_properties(dpi))? };
+        let target = Target::new(<&ID2D1RenderTarget>::from(&dc_rt).clone(), None)?;
+        Ok(LayeredTarget {
+            target,
+            dc_rt,
+            surface: Surface::new(width, height)?,
+        })
     }
 }
 
@@ -548,11 +515,7 @@ impl Canvas<'_> {
 pub struct LayeredTarget {
     target: Target,
     dc_rt: ID2D1DCRenderTarget,
-    dc: HDC,
-    bitmap: HBITMAP,
-    old: HGDIOBJ,
-    width: u32,
-    height: u32,
+    surface: Surface,
 }
 
 impl LayeredTarget {
@@ -561,7 +524,11 @@ impl LayeredTarget {
     }
 
     pub fn size(&self) -> (u32, u32) {
-        (self.width, self.height)
+        self.surface.size()
+    }
+
+    pub fn pixels(&self) -> &[u8] {
+        self.surface.pixels()
     }
 
     pub fn draw(
@@ -569,52 +536,19 @@ impl LayeredTarget {
         factory: &Factory,
         paint: impl FnOnce(&Canvas),
     ) -> std::result::Result<(), DrawError> {
+        let (width, height) = self.surface.size();
         let rect = RECT {
             left: 0,
             top: 0,
-            right: self.width as i32,
-            bottom: self.height as i32,
+            right: width as i32,
+            bottom: height as i32,
         };
         // SAFETY: the memory DC with its selected DIB lives as long as self.
-        unsafe { self.dc_rt.BindDC(self.dc, &rect) }.map_err(DrawError::Other)?;
+        unsafe { self.dc_rt.BindDC(self.surface.dc(), &rect) }.map_err(DrawError::Other)?;
         self.target.draw(factory, Color::TRANSPARENT, paint)
     }
 
     pub fn present(&self, hwnd: HWND, x: i32, y: i32) -> Result<()> {
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: 255,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
-        let size = SIZE {
-            cx: self.width as i32,
-            cy: self.height as i32,
-        };
-        // SAFETY: hwnd is a layered window of the caller, the DC holds a premultiplied 32 bit DIB.
-        unsafe {
-            UpdateLayeredWindow(
-                hwnd,
-                None,
-                Some(&POINT { x, y }),
-                Some(&size),
-                Some(self.dc),
-                Some(&POINT::default()),
-                COLORREF(0),
-                Some(&blend),
-                ULW_ALPHA,
-            )
-        }
-    }
-}
-
-impl Drop for LayeredTarget {
-    fn drop(&mut self) {
-        // SAFETY: restores the original bitmap before deleting the objects created in Factory::layered.
-        unsafe {
-            SelectObject(self.dc, self.old);
-            let _ = DeleteObject(self.bitmap.into());
-            let _ = DeleteDC(self.dc);
-        }
+        self.surface.present(hwnd, x, y, 1.0)
     }
 }

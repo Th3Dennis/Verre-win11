@@ -1,10 +1,10 @@
 use std::process::Command;
-use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use verre_core::config::{Appearance, Config, Widgets as WidgetsConfig};
+use verre_core::config::{Config, Widgets as WidgetsConfig};
 use verre_render::d2d::{Align, Canvas, Color, DrawError, Factory, Rect, TextFormat};
+use verre_render::surface::Surface;
 
 use crate::sys::{self, Event, LocalTime, OwnedWindow};
 use crate::weather::{self, Sky, Weather};
@@ -95,112 +95,171 @@ impl Fonts {
 #[derive(Debug, Clone, PartialEq)]
 enum Forecast {
     Unset,
-    Loading,
     Ready(Weather),
     Failed,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frame {
+    pub width: u32,
+    pub height: u32,
+    pub weather_failed: bool,
+    pub pixels: Vec<u8>,
+}
+
+const FRAME_MAGIC: &[u8; 4] = b"VWF1";
+
+impl Frame {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(13 + self.pixels.len());
+        out.extend_from_slice(FRAME_MAGIC);
+        out.extend_from_slice(&self.width.to_le_bytes());
+        out.extend_from_slice(&self.height.to_le_bytes());
+        out.push(u8::from(self.weather_failed));
+        out.extend_from_slice(&self.pixels);
+        out
+    }
+
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let rest = bytes.strip_prefix(FRAME_MAGIC)?;
+        let (width, rest) = rest.split_first_chunk::<4>()?;
+        let (height, rest) = rest.split_first_chunk::<4>()?;
+        let (failed, pixels) = rest.split_first()?;
+        let (width, height) = (u32::from_le_bytes(*width), u32::from_le_bytes(*height));
+        (pixels.len() == width as usize * height as usize * 4).then(|| Self {
+            width,
+            height,
+            weather_failed: *failed != 0,
+            pixels: pixels.to_vec(),
+        })
+    }
+}
+
+fn kinds(config: &WidgetsConfig) -> Vec<Kind> {
+    let mut kinds = Vec::new();
+    if config.calendar {
+        kinds.push(Kind::Calendar);
+    }
+    if config.weather {
+        kinds.push(Kind::Weather);
+    }
+    kinds
+}
+
+// Runs in the `verre --widgets` helper: fetches the forecast, draws both tiles and hands back the pixels
+pub fn render_frame(config: &Config) -> Result<Option<Frame>, ShellError> {
+    let widgets = &config.widgets;
+    let kinds = kinds(widgets);
+    if kinds.is_empty() {
+        return Ok(None);
+    }
+    let forecast = if widgets.weather && !widgets.city.trim().is_empty() {
+        let url = weather::forecast_url(widgets.latitude, widgets.longitude, widgets.fahrenheit);
+        match sys::http_get(&url).map(|body| weather::parse_forecast(&body)) {
+            Ok(Some(weather)) => Forecast::Ready(weather),
+            Ok(None) => Forecast::Failed,
+            Err(e) => {
+                eprintln!("weather request failed: {e}");
+                Forecast::Failed
+            }
+        }
+    } else {
+        Forecast::Unset
+    };
+    let monitor = sys::primary_monitor();
+    let scale = monitor.dpi as f32 / 96.0;
+    let width = kinds.len() as f32 * SIZE + (kinds.len() - 1) as f32 * GAP;
+    let size = ((width * scale).ceil() as u32, (SIZE * scale).ceil() as u32);
+    let factory = Factory::shared()?;
+    let fonts = Fonts::new(&factory, config.appearance.font_scale)?;
+    let target = factory.layered(size.0, size.1, monitor.dpi as f32)?;
+    let palette = Palette::new(config.appearance.tint_opacity);
+    let first_day = sys::first_day_of_week();
+    let drawn = target.draw(&factory, |canvas| {
+        let painter = Painter {
+            canvas,
+            factory: &factory,
+            fonts: &fonts,
+            palette: &palette,
+        };
+        for (i, kind) in kinds.iter().enumerate() {
+            let left = i as f32 * (SIZE + GAP);
+            let rect = Rect::new(left, 0.0, left + SIZE, SIZE);
+            painter.glass(rect);
+            match kind {
+                Kind::Calendar => painter.calendar(rect, first_day),
+                Kind::Weather => painter.weather(rect, widgets, &forecast),
+            }
+        }
+    });
+    match drawn {
+        Ok(()) => Ok(Some(Frame {
+            width: size.0,
+            height: size.1,
+            weather_failed: forecast == Forecast::Failed,
+            pixels: target.pixels().to_vec(),
+        })),
+        Err(DrawError::Recreate) => Ok(None),
+        Err(DrawError::Other(e)) => Err(e.into()),
+    }
+}
+
+type Inbox = Arc<Mutex<Option<Option<Frame>>>>;
+
+// The shell side only positions the window and shows pixels a helper process drew, so text rendering
+// and the HTTP stack never load into the long running shell
 pub struct Widgets {
     window: OwnedWindow,
-    factory: Rc<Factory>,
-    fonts: Fonts,
     config: WidgetsConfig,
-    appearance: Appearance,
     bar_height: f32,
-    first_day: u32,
-    forecast: Forecast,
-    inbox: Arc<Mutex<Option<Option<Weather>>>>,
-    fetching: bool,
-    fetched_at: Option<Instant>,
+    inbox: Inbox,
+    busy: bool,
+    again: bool,
+    failed: bool,
     visible: bool,
 }
 
 impl Widgets {
     pub fn new(config: &Config) -> Result<Self, ShellError> {
         let window = sys::create_widget_window(WIDGET_CLASS)?;
-        let factory = Factory::shared()?;
-        let fonts = Fonts::new(&factory, config.appearance.font_scale)?;
         let mut widgets = Self {
             window,
-            factory,
-            fonts,
             config: config.widgets.clone(),
-            appearance: config.appearance.clone(),
             bar_height: 0.0,
-            first_day: sys::first_day_of_week(),
-            forecast: Forecast::Unset,
             inbox: Arc::new(Mutex::new(None)),
-            fetching: false,
-            fetched_at: None,
+            busy: false,
+            again: false,
+            failed: false,
             visible: false,
         };
-        widgets.apply_config(config)?;
+        widgets.apply_config(config);
         log::info!("widgets shown");
         Ok(widgets)
     }
 
-    pub fn apply_config(&mut self, config: &Config) -> Result<(), ShellError> {
-        if config.appearance.font_scale != self.appearance.font_scale {
-            self.fonts = Fonts::new(&self.factory, config.appearance.font_scale)?;
-        }
-        let location_changed = (
-            &config.widgets.city,
-            config.widgets.latitude,
-            config.widgets.longitude,
-            config.widgets.fahrenheit,
-        ) != (
-            &self.config.city,
-            self.config.latitude,
-            self.config.longitude,
-            self.config.fahrenheit,
-        );
+    pub fn apply_config(&mut self, config: &Config) {
         self.config = config.widgets.clone();
-        self.appearance = config.appearance.clone();
         self.bar_height = if config.menubar.enabled {
             config.menubar.height as f32
         } else {
             0.0
         };
-        if location_changed || self.forecast == Forecast::Unset {
-            self.forecast = Forecast::Unset;
-            self.fetched_at = None;
-        }
-        self.refresh_weather();
         self.schedule_midnight();
-        self.render();
-        Ok(())
+        self.refresh();
     }
 
     pub fn handle(&mut self, event: Event) {
         match event {
             Event::WidgetTimer(MIDNIGHT_TIMER) => {
                 self.schedule_midnight();
-                self.render();
+                self.refresh();
             }
-            Event::WidgetTimer(WEATHER_TIMER) => self.refresh_weather(),
-            Event::WeatherReady => self.take_weather(),
-            Event::NetworkChanged if self.forecast == Forecast::Failed => self.refresh_weather(),
-            Event::DisplayChanged | Event::ThemeChanged => {
-                self.first_day = sys::first_day_of_week();
-                self.render();
-            }
+            Event::WidgetTimer(WEATHER_TIMER) => self.refresh(),
+            Event::WidgetsReady => self.take_frame(),
+            Event::NetworkChanged if self.failed => self.refresh(),
+            Event::DisplayChanged | Event::ThemeChanged => self.refresh(),
             _ => {}
         }
-    }
-
-    fn kinds(&self) -> Vec<Kind> {
-        let mut kinds = Vec::new();
-        if self.config.calendar {
-            kinds.push(Kind::Calendar);
-        }
-        if self.config.weather {
-            kinds.push(Kind::Weather);
-        }
-        kinds
-    }
-
-    fn has_location(&self) -> bool {
-        !self.config.city.trim().is_empty()
     }
 
     fn schedule_midnight(&self) {
@@ -210,141 +269,98 @@ impl Widgets {
         self.window.set_timer(MIDNIGHT_TIMER, left + 500);
     }
 
-    fn refresh_weather(&mut self) {
-        if !self.config.weather || !self.has_location() || self.fetching {
+    fn refresh(&mut self) {
+        if kinds(&self.config).is_empty() {
+            self.window.hide();
+            self.visible = false;
             return;
         }
-        if self
-            .fetched_at
-            .is_some_and(|at| at.elapsed() < Duration::from_secs(60))
-        {
+        if self.busy {
+            self.again = true;
             return;
         }
-        let url = weather::forecast_url(
-            self.config.latitude,
-            self.config.longitude,
-            self.config.fahrenheit,
-        );
         let Ok(exe) = std::env::current_exe() else {
             return;
         };
         let inbox = Arc::clone(&self.inbox);
-        if self.forecast == Forecast::Unset {
-            self.forecast = Forecast::Loading;
-        }
-        self.fetching = true;
-        // The request runs in a helper process so the shell never loads the HTTP stack
+        self.busy = true;
         let spawned = std::thread::Builder::new()
             .stack_size(64 * 1024)
             .spawn(move || {
-                let result = match Command::new(exe).args(["--fetch", &url]).output() {
-                    Ok(out) if out.status.success() => {
-                        weather::parse_forecast(&String::from_utf8_lossy(&out.stdout))
-                    }
+                let frame = match Command::new(exe).arg("--widgets").output() {
+                    Ok(out) if out.status.success() => Frame::decode(&out.stdout),
                     Ok(out) => {
                         log::warn!(
-                            "weather helper: {}",
+                            "widget helper: {}",
                             String::from_utf8_lossy(&out.stderr).trim()
                         );
                         None
                     }
                     Err(e) => {
-                        log::warn!("weather helper did not start: {e}");
+                        log::warn!("widget helper did not start: {e}");
                         None
                     }
                 };
                 if let Ok(mut slot) = inbox.lock() {
-                    *slot = Some(result);
+                    *slot = Some(frame);
                 }
-                sys::notify_weather_ready();
+                sys::notify_widgets_ready();
             });
         if let Err(e) = spawned {
-            log::error!("weather fetch could not start: {e}");
-            self.fetching = false;
+            log::error!("widget helper thread failed: {e}");
+            self.busy = false;
         }
     }
 
-    fn take_weather(&mut self) {
-        let Some(result) = self.inbox.lock().ok().and_then(|mut slot| slot.take()) else {
+    fn take_frame(&mut self) {
+        let Some(frame) = self.inbox.lock().ok().and_then(|mut slot| slot.take()) else {
             return;
         };
-        self.fetching = false;
-        self.fetched_at = Some(Instant::now());
-        let next = match result {
-            Some(weather) => {
-                log::info!(
-                    "weather updated: {:.1} degrees, code {}",
-                    weather.temperature,
-                    weather.code
-                );
-                self.forecast = Forecast::Ready(weather);
-                WEATHER_EVERY
-            }
-            None => {
-                log::warn!("weather fetch failed");
-                if !matches!(self.forecast, Forecast::Ready(_)) {
-                    self.forecast = Forecast::Failed;
+        self.busy = false;
+        if std::mem::take(&mut self.again) {
+            self.refresh();
+            return;
+        }
+        let Some(frame) = frame else {
+            self.window
+                .set_timer(WEATHER_TIMER, RETRY_AFTER.as_millis() as u32);
+            return;
+        };
+        self.failed = frame.weather_failed;
+        if self.config.weather && !self.config.city.trim().is_empty() {
+            log::info!(
+                "weather {}",
+                if frame.weather_failed {
+                    "fetch failed"
+                } else {
+                    "updated"
                 }
-                RETRY_AFTER
-            }
+            );
+        }
+        let next = if frame.weather_failed {
+            RETRY_AFTER
+        } else {
+            WEATHER_EVERY
         };
         self.window
             .set_timer(WEATHER_TIMER, next.as_millis() as u32);
-        self.render();
+        self.show(&frame);
     }
 
-    fn render(&mut self) {
-        let kinds = self.kinds();
-        if kinds.is_empty() {
-            self.window.hide();
-            self.visible = false;
-            return;
-        }
+    fn show(&mut self, frame: &Frame) {
         let monitor = sys::primary_monitor();
         let scale = monitor.dpi as f32 / 96.0;
-        let width = kinds.len() as f32 * SIZE + (kinds.len() - 1) as f32 * GAP;
-        let size = ((width * scale).ceil() as u32, (SIZE * scale).ceil() as u32);
-        // Widgets redraw rarely, so the surface is dropped again right after the window took the pixels
-        let target = match self.factory.layered(size.0, size.1, monitor.dpi as f32) {
-            Ok(target) => target,
-            Err(e) => {
-                log::error!("widget surface failed: {e}");
-                return;
+        let x = monitor.left + (MARGIN * scale).round() as i32;
+        let y = monitor.top + ((self.bar_height + MARGIN) * scale).round() as i32;
+        let shown = Surface::from_pixels(frame.width, frame.height, &frame.pixels)
+            .and_then(|surface| surface.present(self.window.hwnd(), x, y, 1.0));
+        match shown {
+            Ok(()) if !self.visible => {
+                self.window.show_bottom();
+                self.visible = true;
             }
-        };
-        let palette = Palette::new(self.appearance.tint_opacity);
-        let result = target.draw(&self.factory, |canvas| {
-            let painter = Painter {
-                canvas,
-                factory: &self.factory,
-                fonts: &self.fonts,
-                palette: &palette,
-            };
-            for (i, kind) in kinds.iter().enumerate() {
-                let left = i as f32 * (SIZE + GAP);
-                let rect = Rect::new(left, 0.0, left + SIZE, SIZE);
-                painter.glass(rect);
-                match kind {
-                    Kind::Calendar => painter.calendar(rect, self.first_day),
-                    Kind::Weather => painter.weather(rect, &self.config, &self.forecast),
-                }
-            }
-        });
-        match result {
-            Ok(()) => {
-                let x = monitor.left + (MARGIN * scale).round() as i32;
-                let y = monitor.top + ((self.bar_height + MARGIN) * scale).round() as i32;
-                if let Err(e) = target.present(self.window.hwnd(), x, y) {
-                    log::error!("widget present failed: {e}");
-                } else if !self.visible {
-                    self.window.show_bottom();
-                    self.visible = true;
-                }
-            }
-            Err(DrawError::Recreate) => {
-                log::warn!("widget surface lost, drawn again on the next update")
-            }
-            Err(DrawError::Other(e)) => log::error!("widget draw failed: {e}"),
+            Ok(()) => {}
+            Err(e) => log::error!("widget present failed: {e}"),
         }
     }
 }
@@ -487,7 +503,6 @@ impl Painter<'_> {
         let weather = match forecast {
             Forecast::Ready(weather) => *weather,
             Forecast::Unset => return footer("Choose a city in", "Verre Settings"),
-            Forecast::Loading => return footer("Loading", ""),
             Forecast::Failed => return footer("Weather", "unavailable"),
         };
         let temperature = format!("{}°", weather.temperature.round() as i32);
@@ -604,6 +619,19 @@ fn fit(factory: &Factory, format: &TextFormat, text: &str, width: f32) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frames_survive_the_pipe() {
+        let frame = Frame {
+            width: 2,
+            height: 1,
+            weather_failed: true,
+            pixels: vec![1, 2, 3, 4, 5, 6, 7, 8],
+        };
+        assert_eq!(Frame::decode(&frame.encode()), Some(frame));
+        assert_eq!(Frame::decode(b"VWF1"), None);
+        assert_eq!(Frame::decode(b"nope"), None);
+    }
 
     #[test]
     fn knows_month_lengths() {

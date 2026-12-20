@@ -60,7 +60,7 @@ impl Shell {
                 self.toggle_control_center()
             }
             Event::Hotkey(_) => {}
-            Event::WeatherReady | Event::WidgetTimer(_) => {
+            Event::WidgetsReady | Event::WidgetTimer(_) => {
                 if let Some(widgets) = &mut self.widgets {
                     widgets.handle(event);
                 }
@@ -239,7 +239,10 @@ impl Shell {
 
         if enabled && self.config.widgets.enabled {
             let result = match &mut self.widgets {
-                Some(widgets) => widgets.apply_config(&self.config),
+                Some(widgets) => {
+                    widgets.apply_config(&self.config);
+                    Ok(())
+                }
                 None => Widgets::new(&self.config).map(|w| self.widgets = Some(w)),
             };
             if let Err(e) = result {
@@ -390,8 +393,8 @@ pub fn hotkey_available(key: hotkey::Hotkey) -> bool {
     sys::HotkeyRegistration::register(Default::default(), 0xbfff, key.modifiers, key.key).is_some()
 }
 
-pub fn fetch(url: &str) -> windows::core::Result<String> {
-    sys::http_get(url)
+pub fn widgets_frame(config: &Config) -> Result<Option<Vec<u8>>, ShellError> {
+    widgets::render_frame(config).map(|frame| frame.map(|f| f.encode()))
 }
 
 pub fn find_place(name: &str) -> Option<weather::Place> {
