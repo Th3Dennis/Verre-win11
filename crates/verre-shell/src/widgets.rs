@@ -241,12 +241,22 @@ impl Widgets {
         let spawned = std::thread::Builder::new()
             .stack_size(64 * 1024)
             .spawn(move || {
-                let result = Command::new(exe)
-                    .args(["--fetch", &url])
-                    .output()
-                    .ok()
-                    .filter(|out| out.status.success())
-                    .and_then(|out| weather::parse_forecast(&String::from_utf8_lossy(&out.stdout)));
+                let result = match Command::new(exe).args(["--fetch", &url]).output() {
+                    Ok(out) if out.status.success() => {
+                        weather::parse_forecast(&String::from_utf8_lossy(&out.stdout))
+                    }
+                    Ok(out) => {
+                        log::warn!(
+                            "weather helper: {}",
+                            String::from_utf8_lossy(&out.stderr).trim()
+                        );
+                        None
+                    }
+                    Err(e) => {
+                        log::warn!("weather helper did not start: {e}");
+                        None
+                    }
+                };
                 if let Ok(mut slot) = inbox.lock() {
                     *slot = Some(result);
                 }
@@ -361,7 +371,7 @@ impl Palette {
     fn new(tint: f32) -> Self {
         let white = |a| Color::rgba(1.0, 1.0, 1.0, a);
         Self {
-            base: Color::rgba(0.07, 0.07, 0.08, 0.38 + 0.3 * tint.clamp(0.0, 1.0)),
+            base: Color::rgba(0.07, 0.07, 0.08, 0.55 + 0.3 * tint.clamp(0.0, 1.0)),
             sheen: [(0.0, white(0.12)), (1.0, white(0.02))],
             rim: [(0.0, white(0.42)), (0.5, white(0.1)), (1.0, white(0.2))],
             shadow: Color::rgba(0.0, 0.0, 0.0, 0.22),

@@ -37,8 +37,8 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "verre.exe --restore exited with $($p.ExitCode)" }
           if (-not (Test-Path $config)) { throw "config.toml was not created" }
           (Get-Content $config -Raw) -replace 'log_level = "\w+"', 'log_level = "INFO"' -replace 'city = ""', 'city = "Zurich"' -replace 'latitude = 0\.0', 'latitude = 47.3667' -replace 'longitude = 0\.0', 'longitude = 8.55' | Set-Content $config
-          $fetch = Start-Process $exe -ArgumentList "--fetch", "https://api.open-meteo.com/v1/forecast?latitude=47.3667&longitude=8.55&current=temperature_2m" -Wait -PassThru -RedirectStandardOutput "$PWD\fetch.txt"
-          "Fetch helper exit code $($fetch.ExitCode): $(Get-Content "$PWD\fetch.txt" -Raw)"
+          $fetch = Start-Process $exe -ArgumentList "--fetch", "https://api.open-meteo.com/v1/forecast?latitude=47.3667&longitude=8.55&current=temperature_2m" -Wait -PassThru -RedirectStandardOutput "$PWD\fetch.txt" -RedirectStandardError "$PWD\fetch-err.txt"
+          "Fetch helper exit code $($fetch.ExitCode): $(Get-Content "$PWD\fetch.txt" -Raw) $(Get-Content "$PWD\fetch-err.txt" -Raw)"
 
           Add-Type @"
           using System;
@@ -262,6 +262,7 @@ jobs:
           $idle = $shell.TotalProcessorTime.TotalSeconds - $cpu
           "Shell working set: {0:N1} MB, private {1:N1} MB" -f ($shell.WorkingSet64 / 1MB), ($shell.PrivateMemorySize64 / 1MB)
           "Shell CPU time over 10 s idle: {0:N3} s" -f $idle
+          "Shell modules: " + (($shell.Modules | Sort-Object ModuleMemorySize -Descending | ForEach-Object { "{0} {1:N0}K" -f $_.ModuleName, ($_.ModuleMemorySize / 1KB) }) -join ", ")
           if ($idle -gt 0.1) { throw "shell is not idle" }
 
           $personalize = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
