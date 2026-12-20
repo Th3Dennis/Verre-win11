@@ -250,12 +250,7 @@ impl Factory {
         };
         // SAFETY: the DC and bitmap are owned by the returned LayeredTarget and released in its Drop.
         unsafe {
-            // Software rendering avoids a second Direct3D device for this small surface
-            let props = D2D1_RENDER_TARGET_PROPERTIES {
-                r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-                ..target_properties(dpi)
-            };
-            let dc_rt = self.d2d.CreateDCRenderTarget(&props)?;
+            let dc_rt = self.d2d.CreateDCRenderTarget(&target_properties(dpi))?;
             let target = Target::new(<&ID2D1RenderTarget>::from(&dc_rt).clone(), None)?;
             let dc = CreateCompatibleDC(None);
             let mut bits = std::ptr::null_mut();
@@ -281,8 +276,10 @@ impl Factory {
     }
 }
 
+// The surfaces are small and redraw rarely, so software rendering keeps Direct3D and GPU drivers out of the process
 fn target_properties(dpi: f32) -> D2D1_RENDER_TARGET_PROPERTIES {
     D2D1_RENDER_TARGET_PROPERTIES {
+        r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
         pixelFormat: D2D1_PIXEL_FORMAT {
             format: DXGI_FORMAT_B8G8R8A8_UNORM,
             alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
