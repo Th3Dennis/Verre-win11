@@ -31,7 +31,7 @@ jobs:
           $exe = "target\release\verre.exe"
           $config = "$env:APPDATA\Verre\config.toml"
           $log = "$env:LOCALAPPDATA\Verre\logs\verre.log"
-          trap { if (Test-Path $log) { Get-Content $log }; break }
+          trap { "Failed: $_"; if (Test-Path $log) { Get-Content $log }; break }
 
           $p = Start-Process $exe -ArgumentList "--restore" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "verre.exe --restore exited with $($p.ExitCode)" }
@@ -109,6 +109,7 @@ jobs:
           "Original taskbar state: $original"
           if (-not [Ipc]::TaskbarVisible()) { throw "taskbar not visible before the test" }
           function Assert-Taskbar($visible) {
+              "Taskbar visible {0}, state {1}, state file {2}" -f [Ipc]::TaskbarVisible(), [Ipc]::TaskbarState(), (Test-Path $stateFile)
               if ([Ipc]::TaskbarVisible() -ne $visible) { throw "expected taskbar visible = $visible" }
               if ($visible) {
                   if ([Ipc]::TaskbarState() -ne $original) { throw "taskbar state $([Ipc]::TaskbarState()) is not the original $original" }
