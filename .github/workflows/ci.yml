@@ -203,7 +203,6 @@ jobs:
           $shell.Refresh()
           $idle = $shell.TotalProcessorTime.TotalSeconds - $cpu
           "Shell working set: {0:N1} MB, private {1:N1} MB" -f ($shell.WorkingSet64 / 1MB), ($shell.PrivateMemorySize64 / 1MB)
-          $shell.Modules | Sort-Object ModuleMemorySize -Descending | Select-Object -First 25 ModuleName, @{n='KB';e={[int]($_.ModuleMemorySize / 1KB)}} | Format-Table -AutoSize | Out-String -Width 200
           "Shell CPU time over 10 s idle: {0:N3} s" -f $idle
           if ($idle -gt 0.1) { throw "shell is not idle" }
           Stop-Process -Id $notepad.Id
