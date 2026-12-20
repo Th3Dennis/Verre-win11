@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### M9: Desktop widgets
+
+- Calendar and Weather glass tiles on the desktop, top left below the menu bar. They sit under every window, let clicks through to the desktop and stay visible on show desktop.
+- Calendar follows the locale for month and day names and the first day of the week, highlights today and redraws at midnight.
+- Weather shows city, temperature, condition with a drawn icon, and daily high and low from Open-Meteo. Fetched over WinHTTP every 30 minutes, retried after 5 minutes or when the network comes back.
+- A short lived `verre --widgets` helper fetches the forecast and draws the tiles, the shell only shows the pixels. This keeps about 3 MB of text rendering and the HTTP stack out of the resident process.
+- Widgets section in settings: show or hide each widget, look up a city, Celsius or Fahrenheit.
+
 ### M5: Control Centre
 
 - Glass panel below the menu bar on the right with tiles packed on a four column grid: Wi-Fi and Bluetooth (`Windows.Devices.Radios`, network name), Now Playing (media session with previous, play or pause, next), Focus (opens the notification settings), Dark Mode (registry plus `ImmersiveColorSet` broadcast), Battery, Display brightness (WMI or DDC/CI, hidden when neither works), Sound slider with mute and an optional output device line.

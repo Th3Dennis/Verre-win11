@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 
 use windows::core::{Result, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, SYSTEMTIME};
-use windows::Win32::Globalization::{GetDateFormatEx, GetTimeFormatEx, TIME_FORMAT_FLAGS};
+use windows::Win32::Globalization::{
+    GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, LOCALE_IFIRSTDAYOFWEEK, TIME_FORMAT_FLAGS,
+};
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
@@ -260,6 +262,46 @@ pub fn local_time() -> LocalTime {
         second: raw.wSecond,
         millis: raw.wMilliseconds,
         raw,
+    }
+}
+
+impl LocalTime {
+    pub fn date(&self) -> (i32, u32, u32) {
+        let raw = &self.raw;
+        (
+            i32::from(raw.wYear),
+            u32::from(raw.wMonth),
+            u32::from(raw.wDay),
+        )
+    }
+
+    pub fn clock(&self) -> (u32, u32) {
+        (u32::from(self.raw.wHour), u32::from(self.raw.wMinute))
+    }
+
+    pub fn on(year: i32, month: u32, day: u32) -> Self {
+        let raw = SYSTEMTIME {
+            wYear: year as u16,
+            wMonth: month as u16,
+            wDay: day as u16,
+            ..Default::default()
+        };
+        Self {
+            second: 0,
+            millis: 0,
+            raw,
+        }
+    }
+}
+
+// 0 is Monday, matching LOCALE_IFIRSTDAYOFWEEK
+pub fn first_day_of_week() -> u32 {
+    let mut buf = [0u16; 4];
+    // SAFETY: the buffer outlives the call and its length is passed along.
+    let len = unsafe { GetLocaleInfoEx(PCWSTR::null(), LOCALE_IFIRSTDAYOFWEEK, Some(&mut buf)) };
+    match len {
+        2.. => u32::from(buf[0]).saturating_sub(u32::from(b'0')).min(6),
+        _ => 0,
     }
 }
 

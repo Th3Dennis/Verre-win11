@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::io::Write;
 use std::process::ExitCode;
 
 use anyhow::{bail, Context, Result};
@@ -11,6 +12,7 @@ enum Mode {
     Shell,
     Settings(Option<String>),
     Restore,
+    Widgets,
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode> {
@@ -20,10 +22,11 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode> {
         let next = match arg.as_str() {
             "--settings" => Mode::Settings(args.next_if(|a| !a.starts_with("--"))),
             "--restore" => Mode::Restore,
+            "--widgets" => Mode::Widgets,
             other => bail!("unknown argument: {other}"),
         };
         if mode != Mode::Shell {
-            bail!("only one of --settings and --restore can be given");
+            bail!("only one mode argument can be given");
         }
         mode = next;
     }
@@ -34,6 +37,13 @@ fn run() -> Result<()> {
     let mode = parse_args(std::env::args().skip(1))?;
     let config_path = paths::config_file()?;
     let config = Config::load_or_create(&config_path)?;
+    // Helper for the shell: draws the desktop widgets and writes the pixels to stdout
+    if mode == Mode::Widgets {
+        if let Some(frame) = verre_shell::widgets_frame(&config)? {
+            std::io::stdout().write_all(&frame)?;
+        }
+        return Ok(());
+    }
     logging::init(&paths::log_dir()?, config.general.log_level)
         .context("failed to initialise logging")?;
     log::info!("starting in {mode:?} mode");
@@ -42,6 +52,7 @@ fn run() -> Result<()> {
         Mode::Shell => verre_shell::run(&config_path, config)?,
         Mode::Settings(section) => verre_settings::run(config_path, config, section.as_deref())?,
         Mode::Restore => verre_shell::restore()?,
+        Mode::Widgets => {}
     }
     Ok(())
 }
@@ -74,6 +85,7 @@ mod tests {
             Mode::Settings(Some("dock".into()))
         );
         assert_eq!(parse(&["--restore"]).unwrap(), Mode::Restore);
+        assert_eq!(parse(&["--widgets"]).unwrap(), Mode::Widgets);
     }
 
     #[test]
@@ -81,5 +93,6 @@ mod tests {
         assert!(parse(&["--nope"]).is_err());
         assert!(parse(&["--settings", "--restore"]).is_err());
         assert!(parse(&["--settings", "dock", "menubar"]).is_err());
+        assert!(parse(&["--widgets", "--restore"]).is_err());
     }
 }

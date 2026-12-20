@@ -23,6 +23,7 @@ pub struct Config {
     pub menubar: MenuBar,
     pub dock: Dock,
     pub control_center: ControlCenter,
+    pub widgets: Widgets,
     pub appearance: Appearance,
     pub hotkeys: Hotkeys,
 }
@@ -35,6 +36,7 @@ impl Default for Config {
             menubar: MenuBar::default(),
             dock: Dock::default(),
             control_center: ControlCenter::default(),
+            widgets: Widgets::default(),
             appearance: Appearance::default(),
             hotkeys: Hotkeys::default(),
         }
@@ -179,6 +181,32 @@ pub enum Theme {
     System,
     Light,
     Dark,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Widgets {
+    pub enabled: bool,
+    pub calendar: bool,
+    pub weather: bool,
+    pub city: String,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub fahrenheit: bool,
+}
+
+impl Default for Widgets {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            calendar: true,
+            weather: true,
+            city: String::new(),
+            latitude: 0.0,
+            longitude: 0.0,
+            fahrenheit: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

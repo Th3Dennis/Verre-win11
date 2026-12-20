@@ -31,16 +31,18 @@ enum Section {
     MenuBar,
     Dock,
     ControlCenter,
+    Widgets,
     Appearance,
     About,
 }
 
 impl Section {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::General,
         Self::MenuBar,
         Self::Dock,
         Self::ControlCenter,
+        Self::Widgets,
         Self::Appearance,
         Self::About,
     ];
@@ -57,6 +59,7 @@ impl Section {
             Self::MenuBar => "Menu bar",
             Self::Dock => "Dock",
             Self::ControlCenter => "Control Centre",
+            Self::Widgets => "Widgets",
             Self::Appearance => "Appearance",
             Self::About => "About",
         }
@@ -69,6 +72,7 @@ impl Section {
             Self::MenuBar => rgb(0x0a, 0x84, 0xff),
             Self::Dock => rgb(0x5e, 0x5c, 0xe6),
             Self::ControlCenter => rgb(0x63, 0x63, 0x66),
+            Self::Widgets => rgb(0xff, 0x9f, 0x0a),
             Self::Appearance => rgb(0x1c, 0x1c, 0x1e),
             Self::About => rgb(0x34, 0xc7, 0x59),
         }
@@ -77,7 +81,12 @@ impl Section {
     fn milestone(self) -> Option<&'static str> {
         match self {
             Self::Appearance => Some("M6"),
-            Self::General | Self::MenuBar | Self::Dock | Self::ControlCenter | Self::About => None,
+            Self::General
+            | Self::MenuBar
+            | Self::Dock
+            | Self::ControlCenter
+            | Self::Widgets
+            | Self::About => None,
         }
     }
 }
@@ -91,6 +100,7 @@ struct App {
     notice: Option<String>,
     new_pin: String,
     hotkey: String,
+    city: String,
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {
@@ -106,6 +116,7 @@ impl App {
         Self {
             config_modified: modified(&config_path),
             hotkey: config.hotkeys.control_center.clone(),
+            city: config.widgets.city.clone(),
             config_path,
             config,
             section,
@@ -470,6 +481,78 @@ impl App {
         false
     }
 
+    fn widgets(&mut self, ui: &mut egui::Ui, theme: &Theme) {
+        let mut changed = false;
+        let mut find = false;
+        let widgets = &mut self.config.widgets;
+        theme.card(ui, |ui| {
+            changed |= theme.toggle_row(ui, "Show widgets on the desktop", &mut widgets.enabled);
+        });
+        ui.add_enabled_ui(widgets.enabled, |ui| {
+            theme.group_label(ui, "Widgets");
+            theme.card(ui, |ui| {
+                changed |= theme.toggle_row(ui, "Calendar", &mut widgets.calendar);
+                theme.divider(ui);
+                changed |= theme.toggle_row(ui, "Weather", &mut widgets.weather);
+            });
+            theme.group_label(ui, "Weather");
+            theme.card(ui, |ui| {
+                theme.row(ui, "City", |ui| {
+                    find = ui.button("Find").clicked();
+                    let field = ui.add(
+                        egui::TextEdit::singleline(&mut self.city)
+                            .hint_text("Zurich")
+                            .desired_width(160.0),
+                    );
+                    find |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                });
+                theme.divider(ui);
+                changed |= theme.toggle_row(ui, "Fahrenheit", &mut widgets.fahrenheit);
+            });
+            if !widgets.city.is_empty() {
+                theme.note(
+                    ui,
+                    &format!(
+                        "{} at {:.2}, {:.2}",
+                        widgets.city, widgets.latitude, widgets.longitude
+                    ),
+                );
+            }
+            theme.note(
+                ui,
+                "Forecasts come from Open-Meteo. Only the coordinates of the city are sent.",
+            );
+        });
+        if find {
+            changed |= self.find_city();
+        }
+        if changed {
+            self.save(Message::ConfigChanged);
+        }
+    }
+
+    fn find_city(&mut self) -> bool {
+        let query = self.city.trim().to_owned();
+        if query.is_empty() {
+            return false;
+        }
+        match verre_shell::find_place(&query) {
+            Some(place) => {
+                self.notice = None;
+                self.city = place.name.clone();
+                let widgets = &mut self.config.widgets;
+                widgets.city = place.name;
+                widgets.latitude = place.latitude;
+                widgets.longitude = place.longitude;
+                true
+            }
+            None => {
+                self.notice = Some(format!("No place found for \"{query}\"."));
+                false
+            }
+        }
+    }
+
     fn about(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let url = env!("CARGO_PKG_REPOSITORY");
         let mut open = false;
@@ -547,6 +630,7 @@ impl eframe::App for App {
                         (Section::MenuBar, _) => self.menu_bar(ui, &theme),
                         (Section::Dock, _) => self.dock(ui, &theme),
                         (Section::ControlCenter, _) => self.control_center(ui, &theme),
+                        (Section::Widgets, _) => self.widgets(ui, &theme),
                         (Section::About, _) => self.about(ui, &theme),
                         (_, Some(milestone)) => theme.note(
                             ui,

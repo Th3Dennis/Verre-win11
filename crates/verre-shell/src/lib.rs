@@ -3,6 +3,8 @@ mod dock;
 mod menubar;
 mod sys;
 mod taskbar;
+pub mod weather;
+mod widgets;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -15,6 +17,7 @@ use sys::{Event, MenuItem};
 use verre_core::config::Config;
 use verre_core::hotkey;
 use verre_core::ipc::{self, Message};
+use widgets::Widgets;
 
 pub use sys::SingleInstance;
 
@@ -36,6 +39,7 @@ struct Shell {
     bar: Option<MenuBar>,
     dock: Option<Dock>,
     control_center: Option<ControlCenter>,
+    widgets: Option<Widgets>,
     hotkey: Option<(String, Option<sys::HotkeyRegistration>)>,
     taskbar: taskbar::Taskbar,
     tray: sys::Tray,
@@ -56,6 +60,11 @@ impl Shell {
                 self.toggle_control_center()
             }
             Event::Hotkey(_) => {}
+            Event::WidgetsReady | Event::WidgetTimer(_) => {
+                if let Some(widgets) = &mut self.widgets {
+                    widgets.handle(event);
+                }
+            }
             Event::Panel(_) | Event::ControlsChanged => {
                 if let Some(center) = &mut self.control_center {
                     center.handle(event);
@@ -106,6 +115,9 @@ impl Shell {
                 }
                 if let Some(center) = &mut self.control_center {
                     center.handle(event);
+                }
+                if let Some(widgets) = &mut self.widgets {
+                    widgets.handle(event);
                 }
             }
         }
@@ -225,6 +237,21 @@ impl Shell {
                 .set_tip("Verre (Control Centre hotkey unavailable)");
         }
 
+        if enabled && self.config.widgets.enabled {
+            let result = match &mut self.widgets {
+                Some(widgets) => {
+                    widgets.apply_config(&self.config);
+                    Ok(())
+                }
+                None => Widgets::new(&self.config).map(|w| self.widgets = Some(w)),
+            };
+            if let Err(e) = result {
+                log::error!("widgets failed: {e}");
+            }
+        } else if self.widgets.take().is_some() {
+            log::info!("widgets hidden");
+        }
+
         if enabled && self.config.dock.enabled {
             let result = match &mut self.dock {
                 Some(dock) => dock.apply_config(&self.config),
@@ -326,6 +353,7 @@ pub fn run(config_path: &Path, config: Config) -> Result<(), ShellError> {
         bar: None,
         dock: None,
         control_center: None,
+        widgets: None,
         hotkey: None,
         taskbar: taskbar::Taskbar::default(),
         tray,
@@ -363,6 +391,17 @@ pub fn start() -> io::Result<()> {
 // Registers and releases the combination right away to see whether another app owns it
 pub fn hotkey_available(key: hotkey::Hotkey) -> bool {
     sys::HotkeyRegistration::register(Default::default(), 0xbfff, key.modifiers, key.key).is_some()
+}
+
+pub fn widgets_frame(config: &Config) -> Result<Option<Vec<u8>>, ShellError> {
+    widgets::render_frame(config).map(|frame| frame.map(|f| f.encode()))
+}
+
+pub fn find_place(name: &str) -> Option<weather::Place> {
+    let body = sys::http_get(&weather::geocode_url(name))
+        .inspect_err(|e| log::warn!("city lookup failed: {e}"))
+        .ok()?;
+    weather::parse_place(&body)
 }
 
 pub fn focus_window(title: &str) -> bool {

@@ -24,12 +24,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetMessageW, IsIconic, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
     RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, ShowWindow,
     TranslateMessage, HTCLIENT, IDC_ARROW, MA_NOACTIVATE, MSG, PBT_POWERSETTINGCHANGE, SM_CXSMICON,
-    SW_RESTORE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED,
-    WM_CLOSE, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_HOTKEY,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCCALCSIZE,
-    WM_NCHITTEST, WM_PAINT, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMECHANGE,
-    WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    SW_HIDE, SW_RESTORE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP,
+    WM_CAPTURECHANGED, WM_CLOSE, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION,
+    WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE,
+    WM_TIMECHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    SetWindowPos, HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, WINDOWPOS,
+    WM_WINDOWPOSCHANGING, WS_EX_TRANSPARENT,
 };
 
 pub const TRAY_CALLBACK: u32 = WM_APP + 1;
@@ -41,6 +45,7 @@ const FOREGROUND_CHANGED: u32 = WM_APP + 6;
 const TASKBAR_SHOWN: u32 = WM_APP + 7;
 const WINDOWS_CHANGED: u32 = WM_APP + 8;
 const CONTROLS_CHANGED: u32 = WM_APP + 9;
+const WIDGETS_READY: u32 = WM_APP + 10;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 pub const CLOCK_TIMER: usize = 1;
 
@@ -79,6 +84,8 @@ pub enum Event {
     AudioDeviceChanged,
     WindowsChanged,
     ControlsChanged,
+    WidgetsReady,
+    WidgetTimer(usize),
     Hotkey(i32),
     Dock(Input),
     Panel(Input),
@@ -141,6 +148,7 @@ fn translate_main(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Event> {
         FOREGROUND_CHANGED => Some(Event::Foreground),
         TASKBAR_SHOWN => Some(Event::TaskbarShown),
         CONTROLS_CHANGED => Some(Event::ControlsChanged),
+        WIDGETS_READY => Some(Event::WidgetsReady),
         WM_HOTKEY => Some(Event::Hotkey(wparam.0 as i32)),
         WINDOWS_CHANGED => {
             WINDOWS_PENDING.store(false, Ordering::Release);
@@ -373,6 +381,26 @@ impl OwnedWindow {
         unsafe { SetTimer(Some(self.0), id, ms, None) };
     }
 
+    pub fn show_bottom(&self) {
+        // SAFETY: positions our own window without activating it.
+        let _ = unsafe {
+            SetWindowPos(
+                self.0,
+                Some(HWND_BOTTOM),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            )
+        };
+    }
+
+    pub fn hide(&self) {
+        // SAFETY: the window handle is owned by self and still alive.
+        let _ = unsafe { ShowWindow(self.0, SW_HIDE) };
+    }
+
     pub fn show(&self) {
         // SAFETY: the window handle is owned by self and still alive.
         let _ = unsafe { ShowWindow(self.0, SW_SHOW) };
@@ -478,6 +506,37 @@ pub fn notify_audio_device_changed() {
 // WinEvent callbacks run inside GetMessageW, so a posted message is needed to wake the loop
 pub fn notify_foreground_changed() {
     post_to_main(FOREGROUND_CHANGED);
+}
+
+pub fn notify_widgets_ready() {
+    post_to_main(WIDGETS_READY);
+}
+
+// Widgets stay under every other window and let the mouse through to the desktop
+extern "system" fn widget_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_WINDOWPOSCHANGING => {
+            // SAFETY: for this message lparam points to a WINDOWPOS owned by the caller.
+            let pos = unsafe { &mut *(lparam.0 as *mut WINDOWPOS) };
+            pos.hwndInsertAfter = HWND_BOTTOM;
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            push_event(Event::WidgetTimer(wparam.0));
+            LRESULT(0)
+        }
+        // SAFETY: default handling for our own window.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+pub fn create_widget_window(class: &str) -> Result<OwnedWindow> {
+    create(
+        class,
+        widget_wndproc,
+        WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+    )
+    .map(OwnedWindow)
 }
 
 pub fn notify_controls_changed() {
