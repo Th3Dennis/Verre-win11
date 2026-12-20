@@ -2,14 +2,15 @@ use windows::core::{Result, HSTRING};
 use windows::Win32::Foundation::{COLORREF, D2DERR_RECREATE_TARGET, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN,
-    D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
+    D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1Factory, ID2D1HwndRenderTarget,
-    ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+    ID2D1LinearGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_CAP_STYLE_ROUND,
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LINE_JOIN_ROUND, D2D1_PRESENT_OPTIONS_NONE,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_HWND_RENDER_TARGET_PROPERTIES,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND, D2D1_PRESENT_OPTIONS_NONE,
     D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT,
     D2D1_STROKE_STYLE_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
@@ -395,6 +396,69 @@ impl Canvas<'_> {
             self.target
                 .rt
                 .FillRoundedRectangle(&rounded, self.brush(color))
+        }
+    }
+
+    // Top to bottom gradient across rect, stops are (position 0..1, color)
+    fn gradient(&self, rect: Rect, stops: &[(f32, Color)]) -> Option<ID2D1LinearGradientBrush> {
+        let stops: Vec<D2D1_GRADIENT_STOP> = stops
+            .iter()
+            .map(|(position, color)| D2D1_GRADIENT_STOP {
+                position: *position,
+                color: color.d2d(),
+            })
+            .collect();
+        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: Vector2::new(rect.left, rect.top),
+            endPoint: Vector2::new(rect.left, rect.bottom),
+        };
+        // SAFETY: called between BeginDraw and EndDraw, the stops outlive the calls.
+        unsafe {
+            let collection = self
+                .target
+                .rt
+                .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+                .ok()?;
+            self.target
+                .rt
+                .CreateLinearGradientBrush(&props, None, &collection)
+                .ok()
+        }
+    }
+
+    pub fn fill_rounded_rect_gradient(&self, rect: Rect, radius: f32, stops: &[(f32, Color)]) {
+        let Some(brush) = self.gradient(rect, stops) else {
+            return;
+        };
+        let rounded = D2D1_ROUNDED_RECT {
+            rect: rect.d2d(),
+            radiusX: radius,
+            radiusY: radius,
+        };
+        // SAFETY: called between BeginDraw and EndDraw.
+        unsafe { self.target.rt.FillRoundedRectangle(&rounded, &brush) }
+    }
+
+    pub fn stroke_rounded_rect_gradient(
+        &self,
+        rect: Rect,
+        radius: f32,
+        width: f32,
+        stops: &[(f32, Color)],
+    ) {
+        let Some(brush) = self.gradient(rect, stops) else {
+            return;
+        };
+        let rounded = D2D1_ROUNDED_RECT {
+            rect: rect.d2d(),
+            radiusX: radius,
+            radiusY: radius,
+        };
+        // SAFETY: called between BeginDraw and EndDraw.
+        unsafe {
+            self.target
+                .rt
+                .DrawRoundedRectangle(&rounded, &brush, width, None)
         }
     }
 

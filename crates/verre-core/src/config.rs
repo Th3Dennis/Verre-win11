@@ -78,7 +78,7 @@ impl Default for MenuBar {
         Self {
             enabled: true,
             height: 28,
-            transparent: false,
+            transparent: true,
             show_wifi: true,
             show_battery: true,
             show_volume: true,
@@ -86,7 +86,7 @@ impl Default for MenuBar {
             show_clock: true,
             clock_24h: true,
             show_weekday: true,
-            show_date: false,
+            show_date: true,
         }
     }
 }

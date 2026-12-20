@@ -10,6 +10,10 @@ use verre_core::ipc::{self, Message};
 use verre_core::paths;
 use verre_shell::ShellError;
 
+use style::Theme;
+
+mod style;
+
 #[derive(Debug, thiserror::Error)]
 pub enum SettingsError {
     #[error(transparent)]
@@ -54,6 +58,18 @@ impl Section {
             Self::ControlCenter => "Control Centre",
             Self::Appearance => "Appearance",
             Self::About => "About",
+        }
+    }
+
+    fn color(self) -> egui::Color32 {
+        let rgb = |r, g, b| egui::Color32::from_rgb(r, g, b);
+        match self {
+            Self::General => rgb(0x8e, 0x8e, 0x93),
+            Self::MenuBar => rgb(0x0a, 0x84, 0xff),
+            Self::Dock => rgb(0x5e, 0x5c, 0xe6),
+            Self::ControlCenter => rgb(0x63, 0x63, 0x66),
+            Self::Appearance => rgb(0x1c, 0x1c, 0x1e),
+            Self::About => rgb(0x34, 0xc7, 0x59),
         }
     }
 
@@ -124,26 +140,41 @@ impl App {
         self.notice = result.err().map(|e| format!("{action} failed: {e}"));
     }
 
-    fn general(&mut self, ui: &mut egui::Ui) {
+    fn general(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let running = verre_shell::is_running();
-        ui.horizontal(|ui| {
-            ui.label(if running {
-                "Shell is running."
-            } else {
-                "Shell is not running."
+        let mut enabled_changed = false;
+        let mut autostart = None;
+        let state = self.autostart.state();
+        theme.card(ui, |ui| {
+            theme.row(ui, "Shell", |ui| {
+                if !running && ui.button("Start").clicked() {
+                    let result = verre_shell::start();
+                    self.report("Starting the shell", result);
+                    ui.ctx().request_repaint_after(Duration::from_millis(500));
+                }
+                ui.label(
+                    RichText::new(if running { "Running" } else { "Not running" })
+                        .color(theme.weak),
+                );
             });
-            if !running && ui.button("Start shell").clicked() {
-                let result = verre_shell::start();
-                self.report("Starting the shell", result);
-                ui.ctx().request_repaint_after(Duration::from_millis(500));
+            theme.divider(ui);
+            enabled_changed =
+                theme.toggle_row(ui, "Skin enabled", &mut self.config.general.enabled);
+            theme.divider(ui);
+            let mut on = matches!(state, Ok(autostart::State::On));
+            if theme.toggle_row(ui, "Start with Windows", &mut on) {
+                autostart = Some(on);
             }
         });
-        ui.add_space(8.0);
-
-        if ui
-            .checkbox(&mut self.config.general.enabled, "Skin enabled")
-            .changed()
-        {
+        match &state {
+            Ok(autostart::State::DisabledInTaskManager) => theme.note(
+                ui,
+                "Autostart is disabled in Task Manager. Turning it on here enables it again.",
+            ),
+            Err(e) => theme.note(ui, &format!("Could not read autostart state: {e}")),
+            _ => {}
+        }
+        if enabled_changed {
             let enabled = self.config.general.enabled;
             self.save(if enabled {
                 Message::Enable
@@ -156,32 +187,31 @@ impl App {
                 ui.ctx().request_repaint_after(Duration::from_millis(500));
             }
         }
-
-        let state = self.autostart.state();
-        let mut on = matches!(state, Ok(autostart::State::On));
-        if ui.checkbox(&mut on, "Start with Windows").changed() {
+        if let Some(on) = autostart {
             let result = env::current_exe()
                 .map_err(|e| e.to_string())
                 .and_then(|exe| self.autostart.set(on, &exe).map_err(|e| e.to_string()));
             self.report("Changing autostart", result);
         }
-        match state {
-            Ok(autostart::State::DisabledInTaskManager) => {
-                ui.label(
-                    RichText::new(
-                        "Autostart is disabled in Task Manager. Turning it on here enables it again.",
-                    )
-                    .weak(),
-                );
-            }
-            Err(e) => {
-                ui.label(RichText::new(format!("Could not read autostart state: {e}")).weak());
-            }
-            _ => {}
-        }
-        ui.add_space(12.0);
 
-        if ui.button("Restore Windows taskbar now").clicked() {
+        theme.group_label(ui, "Maintenance");
+        let mut restore = false;
+        let mut open = None;
+        theme.card(ui, |ui| {
+            theme.row(ui, "Windows taskbar", |ui| {
+                restore = ui.button("Restore now").clicked();
+            });
+            theme.divider(ui);
+            theme.row(ui, "Files", |ui| {
+                if ui.button("Log folder").clicked() {
+                    open = Some(false);
+                }
+                if ui.button("Config folder").clicked() {
+                    open = Some(true);
+                }
+            });
+        });
+        if restore {
             // A running shell would hide it again, so turn the skin off through it
             if running {
                 self.config.general.enabled = false;
@@ -191,118 +221,145 @@ impl App {
                 self.report("Restoring the taskbar", result);
             }
         }
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            if ui.button("Open config folder").clicked() {
-                let result = paths::config_dir()
-                    .map_err(|e| e.to_string())
-                    .and_then(|dir| open_dir(&dir));
-                self.report("Opening the config folder", result);
-            }
-            if ui.button("Open log folder").clicked() {
-                let result = paths::log_dir()
-                    .map_err(|e| e.to_string())
-                    .and_then(|dir| open_dir(&dir));
-                self.report("Opening the log folder", result);
-            }
-        });
+        if let Some(config) = open {
+            let dir = if config {
+                paths::config_dir()
+            } else {
+                paths::log_dir()
+            };
+            let result = dir
+                .map_err(|e| e.to_string())
+                .and_then(|dir| open_dir(&dir));
+            self.report("Opening the folder", result);
+        }
     }
 
-    fn menu_bar(&mut self, ui: &mut egui::Ui) {
+    fn menu_bar(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let bar = &mut self.config.menubar;
-        let mut changed = ui.checkbox(&mut bar.enabled, "Show menu bar").changed();
+        let mut changed = false;
+        theme.card(ui, |ui| {
+            changed |= theme.toggle_row(ui, "Show menu bar", &mut bar.enabled);
+            ui.add_enabled_ui(bar.enabled, |ui| {
+                theme.divider(ui);
+                theme.row(ui, "Height", |ui| {
+                    let height = ui.add(egui::Slider::new(&mut bar.height, 22..=40));
+                    changed |= slider_done(&height);
+                });
+                theme.divider(ui);
+                changed |= theme.toggle_row(ui, "Transparent background", &mut bar.transparent);
+            });
+        });
         ui.add_enabled_ui(bar.enabled, |ui| {
-            ui.add_space(8.0);
-            let height = ui.add(egui::Slider::new(&mut bar.height, 22..=40).text("Height"));
-            changed |= height.drag_stopped() || (height.changed() && !height.dragged());
-            changed |= ui
-                .checkbox(&mut bar.transparent, "Fully transparent background")
-                .changed();
-            ui.add_space(12.0);
-            ui.label(RichText::new("Items").strong());
-            for (value, label) in [
-                (&mut bar.show_wifi, "Wi-Fi"),
-                (&mut bar.show_battery, "Battery"),
-                (&mut bar.show_volume, "Volume"),
-                (&mut bar.show_control_center, "Control Centre"),
-                (&mut bar.show_clock, "Clock"),
-            ] {
-                changed |= ui.checkbox(value, label).changed();
-            }
-            ui.add_space(12.0);
-            ui.label(RichText::new("Clock").strong());
-            for (value, label) in [
-                (&mut bar.clock_24h, "24 hour time"),
-                (&mut bar.show_weekday, "Show weekday"),
-                (&mut bar.show_date, "Show date"),
-            ] {
-                changed |= ui.checkbox(value, label).changed();
-            }
+            theme.group_label(ui, "Items");
+            theme.card(ui, |ui| {
+                let items = [
+                    (&mut bar.show_wifi, "Wi-Fi"),
+                    (&mut bar.show_battery, "Battery"),
+                    (&mut bar.show_volume, "Volume"),
+                    (&mut bar.show_control_center, "Control Centre"),
+                    (&mut bar.show_clock, "Clock"),
+                ];
+                let last = items.len() - 1;
+                for (i, (value, label)) in items.into_iter().enumerate() {
+                    changed |= theme.toggle_row(ui, label, value);
+                    if i < last {
+                        theme.divider(ui);
+                    }
+                }
+            });
+            theme.group_label(ui, "Clock");
+            theme.card(ui, |ui| {
+                changed |= theme.toggle_row(ui, "24 hour time", &mut bar.clock_24h);
+                theme.divider(ui);
+                changed |= theme.toggle_row(ui, "Show weekday", &mut bar.show_weekday);
+                theme.divider(ui);
+                changed |= theme.toggle_row(ui, "Show date", &mut bar.show_date);
+            });
         });
         if changed {
             self.save(Message::ConfigChanged);
         }
     }
 
-    fn dock(&mut self, ui: &mut egui::Ui) {
+    fn dock(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let dock = &mut self.config.dock;
-        let mut changed = ui.checkbox(&mut dock.enabled, "Show dock").changed();
-        ui.add_enabled_ui(dock.enabled, |ui| {
-            ui.add_space(8.0);
-            let size = ui.add(egui::Slider::new(&mut dock.icon_size, 32..=96).text("Icon size"));
-            changed |= size.drag_stopped() || (size.changed() && !size.dragged());
-            changed |= ui
-                .checkbox(&mut dock.magnification, "Magnify icons on hover")
-                .changed();
-            ui.add_enabled_ui(dock.magnification, |ui| {
-                let strength = ui.add(
-                    egui::Slider::new(&mut dock.magnification_strength, 1.1..=2.0)
-                        .text("Magnification"),
+        let mut changed = false;
+        theme.card(ui, |ui| {
+            changed |= theme.toggle_row(ui, "Show dock", &mut dock.enabled);
+            ui.add_enabled_ui(dock.enabled, |ui| {
+                theme.divider(ui);
+                theme.row(ui, "Size", |ui| {
+                    let size = ui.add(egui::Slider::new(&mut dock.icon_size, 32..=96));
+                    changed |= slider_done(&size);
+                });
+                theme.divider(ui);
+                changed |= theme.toggle_row(ui, "Magnification", &mut dock.magnification);
+                ui.add_enabled_ui(dock.magnification, |ui| {
+                    theme.divider(ui);
+                    theme.row(ui, "Magnification strength", |ui| {
+                        let strength = ui.add(egui::Slider::new(
+                            &mut dock.magnification_strength,
+                            1.1..=2.0,
+                        ));
+                        changed |= slider_done(&strength);
+                    });
+                });
+                theme.divider(ui);
+                changed |= theme.toggle_row(
+                    ui,
+                    "Automatically hide and show the dock",
+                    &mut dock.auto_hide,
                 );
-                changed |= strength.drag_stopped() || (strength.changed() && !strength.dragged());
+                theme.divider(ui);
+                theme.row(ui, "Clicking the app in front", |ui| {
+                    egui::ComboBox::from_id_salt("foreground_click")
+                        .selected_text(click_label(dock.foreground_click))
+                        .show_ui(ui, |ui| {
+                            for value in [ClickAction::Minimize, ClickAction::Activate] {
+                                changed |= ui
+                                    .selectable_value(
+                                        &mut dock.foreground_click,
+                                        value,
+                                        click_label(value),
+                                    )
+                                    .changed();
+                            }
+                        });
+                });
             });
-            changed |= ui
-                .checkbox(&mut dock.auto_hide, "Automatically hide and show the dock")
-                .changed();
-            ui.add_space(12.0);
-            ui.label(RichText::new("Clicking the app in front").strong());
-            for (value, label) in [
-                (ClickAction::Minimize, "Minimises it"),
-                (ClickAction::Activate, "Switches between its windows"),
-            ] {
-                changed |= ui
-                    .radio_value(&mut dock.foreground_click, value, label)
-                    .changed();
-            }
-            ui.add_space(12.0);
-            ui.label(RichText::new("Pinned apps").strong());
-            let count = dock.pinned.len();
-            let mut edit = None;
+        });
+
+        theme.group_label(ui, "Pinned apps");
+        let count = dock.pinned.len();
+        let mut edit = None;
+        theme.card(ui, |ui| {
             for (i, app) in dock.pinned.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(i > 0, egui::Button::new("Up")).clicked() {
-                        edit = Some((i, Some(i - 1)));
-                    }
-                    if ui.add_enabled(i + 1 < count, egui::Button::new("Down")).clicked() {
-                        edit = Some((i, Some(i + 1)));
-                    }
+                let name = app.path.file_name().map_or_else(
+                    || app.path.display().to_string(),
+                    |n| n.to_string_lossy().into(),
+                );
+                theme.row(ui, &name, |ui| {
                     if ui.button("Remove").clicked() {
                         edit = Some((i, None));
                     }
-                    ui.label(app.path.display().to_string());
+                    if ui
+                        .add_enabled(i + 1 < count, egui::Button::new("Down"))
+                        .clicked()
+                    {
+                        edit = Some((i, Some(i + 1)));
+                    }
+                    if ui.add_enabled(i > 0, egui::Button::new("Up")).clicked() {
+                        edit = Some((i, Some(i - 1)));
+                    }
                 });
+                theme.divider(ui);
             }
-            match edit {
-                Some((i, Some(j))) => dock.pinned.swap(i, j),
-                Some((i, None)) => drop(dock.pinned.remove(i)),
-                None => {}
-            }
-            changed |= edit.is_some();
             ui.horizontal(|ui| {
+                ui.set_min_height(30.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.new_pin)
                         .hint_text("Path to an .exe or .lnk file")
-                        .desired_width(320.0),
+                        .desired_width(ui.available_width() - 60.0),
                 );
                 let path = self.new_pin.trim().trim_matches('"');
                 if ui.button("Add").clicked() && !path.is_empty() {
@@ -314,13 +371,17 @@ impl App {
                     changed = true;
                 }
             });
-            ui.label(
-                RichText::new(
-                    "Files dropped on this window are pinned too. Drag icons in the dock to reorder them, or out of it to remove them.",
-                )
-                .weak(),
-            );
         });
+        match edit {
+            Some((i, Some(j))) => dock.pinned.swap(i, j),
+            Some((i, None)) => drop(dock.pinned.remove(i)),
+            None => {}
+        }
+        changed |= edit.is_some();
+        theme.note(
+            ui,
+            "Files dropped on this window are pinned too. Drag icons in the dock to reorder them, or out of it to remove them.",
+        );
         let dropped: Vec<PathBuf> = ui.input(|i| {
             i.raw
                 .dropped_files
@@ -337,16 +398,36 @@ impl App {
         }
     }
 
-    fn about(&mut self, ui: &mut egui::Ui) {
-        ui.label(format!("Verre {}", env!("CARGO_PKG_VERSION")));
-        ui.label("A macOS style shell skin for Windows 11.");
-        ui.add_space(8.0);
-        ui.label("MIT licence.");
+    fn about(&mut self, ui: &mut egui::Ui, theme: &Theme) {
         let url = env!("CARGO_PKG_REPOSITORY");
-        if ui.link(url).clicked() {
+        let mut open = false;
+        theme.card(ui, |ui| {
+            theme.row(ui, "Version", |ui| {
+                ui.label(RichText::new(env!("CARGO_PKG_VERSION")).color(theme.weak));
+            });
+            theme.divider(ui);
+            theme.row(ui, "Licence", |ui| {
+                ui.label(RichText::new("MIT").color(theme.weak));
+            });
+            theme.divider(ui);
+            theme.row(ui, "Source", |ui| open = ui.link(url).clicked());
+        });
+        theme.note(ui, "A macOS style shell skin for Windows 11.");
+        if open {
             let result = open_in_explorer(url);
             self.report("Opening the link", result);
         }
+    }
+}
+
+fn slider_done(response: &egui::Response) -> bool {
+    response.drag_stopped() || (response.changed() && !response.dragged())
+}
+
+fn click_label(action: ClickAction) -> &'static str {
+    match action {
+        ClickAction::Minimize => "Minimises it",
+        ClickAction::Activate => "Switches windows",
     }
 }
 
@@ -358,37 +439,54 @@ fn open_dir(dir: &Path) -> Result<(), String> {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.refresh_config();
+        let theme = Theme::new(verre_core::theme::is_dark(self.config.appearance.theme));
+        theme.apply(ui.ctx());
         egui::Panel::left("sections")
             .resizable(false)
-            .exact_size(170.0)
+            .exact_size(200.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(theme.sidebar)
+                    .inner_margin(egui::Margin::symmetric(10, 14)),
+            )
             .show(ui, |ui| {
-                ui.add_space(12.0);
                 for section in Section::ALL {
-                    ui.selectable_value(&mut self.section, section, section.label());
+                    if theme.sidebar_item(
+                        ui,
+                        section.label(),
+                        section.color(),
+                        self.section == section,
+                    ) {
+                        self.section = section;
+                    }
                 }
             });
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.add_space(4.0);
-            ui.heading(self.section.label());
-            ui.add_space(12.0);
-            match (self.section, self.section.milestone()) {
-                (Section::General, _) => self.general(ui),
-                (Section::MenuBar, _) => self.menu_bar(ui),
-                (Section::Dock, _) => self.dock(ui),
-                (Section::About, _) => self.about(ui),
-                (_, Some(milestone)) => {
-                    ui.label(
-                        RichText::new(format!("These settings arrive with milestone {milestone}."))
-                            .weak(),
-                    );
-                }
-                _ => {}
-            }
-            if let Some(notice) = &self.notice {
-                ui.add_space(16.0);
-                ui.colored_label(ui.visuals().error_fg_color, notice);
-            }
-        });
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(theme.window)
+                    .inner_margin(egui::Margin::symmetric(24, 18)),
+            )
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    theme.title(ui, self.section.label());
+                    match (self.section, self.section.milestone()) {
+                        (Section::General, _) => self.general(ui, &theme),
+                        (Section::MenuBar, _) => self.menu_bar(ui, &theme),
+                        (Section::Dock, _) => self.dock(ui, &theme),
+                        (Section::About, _) => self.about(ui, &theme),
+                        (_, Some(milestone)) => theme.note(
+                            ui,
+                            &format!("These settings arrive with milestone {milestone}."),
+                        ),
+                        _ => {}
+                    }
+                    if let Some(notice) = &self.notice {
+                        ui.add_space(16.0);
+                        ui.colored_label(ui.visuals().error_fg_color, notice);
+                    }
+                });
+            });
     }
 }
 
@@ -452,7 +550,7 @@ pub fn run(
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(ipc::SETTINGS_TITLE)
-            .with_inner_size([720.0, 480.0])
+            .with_inner_size([760.0, 540.0])
             .with_min_inner_size([560.0, 380.0])
             .with_icon(icon),
         centered: true,

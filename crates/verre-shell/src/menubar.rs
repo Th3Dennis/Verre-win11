@@ -62,7 +62,7 @@ impl Fonts {
         let icon_font = pick(ICON_FONTS);
         Ok(Self {
             text: factory.text_format(text_font, TEXT_SIZE * scale, 400, Align::Center)?,
-            bold: factory.text_format(text_font, TEXT_SIZE * scale, 600, Align::Center)?,
+            bold: factory.text_format(text_font, TEXT_SIZE * scale, 700, Align::Center)?,
             icons: factory.text_format(icon_font, ICON_SIZE * scale, 400, Align::Center)?,
         })
     }
@@ -70,6 +70,7 @@ impl Fonts {
 
 struct Palette {
     text: Color,
+    shadow: Option<Color>,
     background: Color,
     warning: Color,
     charging: Color,
@@ -90,6 +91,14 @@ impl Palette {
         };
         Self {
             text,
+            // Text sits straight on the wallpaper, a soft shadow keeps it readable
+            shadow: transparent.then(|| {
+                if dark {
+                    Color::rgba(0.0, 0.0, 0.0, 0.35)
+                } else {
+                    Color::rgba(1.0, 1.0, 1.0, 0.45)
+                }
+            }),
             background: if transparent {
                 Color::TRANSPARENT
             } else {
@@ -452,8 +461,8 @@ impl MenuBar {
                     palette.text,
                 );
             }
-            Item::App => canvas.text(&self.fonts.bold, &self.app_name, rect, palette.text),
-            Item::Clock => canvas.text(&self.fonts.text, &self.clock, rect, palette.text),
+            Item::App => shadowed(canvas, &self.fonts.bold, &self.app_name, rect, palette),
+            Item::Clock => shadowed(canvas, &self.fonts.text, &self.clock, rect, palette),
             Item::Wifi => {
                 let (glyph, online) = wifi_glyph(self.network);
                 let alpha = if online { 1.0 } else { 0.35 };
@@ -605,6 +614,14 @@ impl MenuBar {
     }
 }
 
+fn shadowed(canvas: &Canvas, format: &TextFormat, text: &str, rect: Rect, palette: &Palette) {
+    if let Some(shadow) = palette.shadow {
+        let offset = Rect::new(rect.left, rect.top + 1.0, rect.right, rect.bottom + 1.0);
+        canvas.text(format, text, offset, shadow);
+    }
+    canvas.text(format, text, rect, palette.text);
+}
+
 fn run_shutdown(args: &[&str]) {
     if let Err(e) = Command::new("shutdown.exe").args(args).spawn() {
         log::error!("shutdown.exe failed: {e}");
@@ -651,6 +668,8 @@ mod tests {
     #[test]
     fn clock_patterns_follow_config() {
         let mut config = MenuBarConfig::default();
+        assert_eq!(clock_patterns(&config), (Some("ddd d MMM"), "HH:mm"));
+        config.show_date = false;
         assert_eq!(clock_patterns(&config), (Some("ddd"), "HH:mm"));
         config.show_date = true;
         config.clock_24h = false;
