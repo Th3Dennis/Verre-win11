@@ -12,7 +12,7 @@ use verre_render::d2d::{
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Shell::{ABN_FULLSCREENAPP, ABN_POSCHANGED};
 
-use crate::sys::{self, AppWindow, DockInput, Event, MenuItem, Monitor};
+use crate::sys::{self, AppWindow, Event, Input, MenuItem, Monitor};
 use crate::ShellError;
 
 const DOCK_CLASS: &str = "VerreDock";
@@ -909,9 +909,9 @@ impl Dock {
         None
     }
 
-    fn input(&mut self, input: DockInput, owner: HWND) -> Option<Action> {
+    fn input(&mut self, input: Input, owner: HWND) -> Option<Action> {
         match input {
-            DockInput::Move { x, y } => {
+            Input::Move { x, y } => {
                 let (x, y) = self.dips(x, y);
                 self.hover = Some((x, y));
                 self.reveal = true;
@@ -919,19 +919,19 @@ impl Dock {
                 self.update_drag(x, y);
                 self.kick();
             }
-            DockInput::Leave => {
+            Input::Leave => {
                 if self.press.is_none() && self.drag.is_none() {
                     self.mouse_gone();
                     self.kick();
                 }
             }
-            DockInput::Down { x, y } => {
+            Input::Down { x, y } => {
                 let (x, y) = self.dips(x, y);
                 self.press =
                     self.hit(&self.current_layout(), x, y)
                         .map(|index| Press { index, x, y });
             }
-            DockInput::Up { x, y } => {
+            Input::Up { x, y } => {
                 let (x, y) = self.dips(x, y);
                 let action = if let Some(drag) = self.drag.take() {
                     self.press = None;
@@ -950,7 +950,7 @@ impl Dock {
                 self.kick();
                 return action;
             }
-            DockInput::CaptureLost => {
+            Input::CaptureLost => {
                 self.press = None;
                 if self.drag.take().is_some() {
                     self.rebuild();
@@ -958,7 +958,7 @@ impl Dock {
                     self.kick();
                 }
             }
-            DockInput::Menu { x, y } => {
+            Input::Menu { x, y } => {
                 let (x, y) = self.dips(x, y);
                 let layout = self.current_layout();
                 let index = self.hit(&layout, x, y)?;
@@ -968,16 +968,16 @@ impl Dock {
                 self.kick();
                 return action;
             }
-            DockInput::Timer(ANIM_TIMER) => self.animate(),
-            DockInput::Timer(HIDE_TIMER) => {
+            Input::Timer(ANIM_TIMER) => self.animate(),
+            Input::Timer(HIDE_TIMER) => {
                 self.window.window().kill_timer(HIDE_TIMER);
                 if self.hover.is_none() && self.drag.is_none() {
                     self.reveal = false;
                     self.kick();
                 }
             }
-            DockInput::Timer(_) => {}
-            DockInput::AppBar { notification, flag } => match notification {
+            Input::Timer(_) | Input::Key(_) | Input::Deactivated => {}
+            Input::AppBar { notification, flag } => match notification {
                 ABN_POSCHANGED => self.place(),
                 ABN_FULLSCREENAPP => self.window.set_topmost(!flag),
                 _ => {}

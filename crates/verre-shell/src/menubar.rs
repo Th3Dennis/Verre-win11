@@ -44,6 +44,7 @@ enum Item {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     OpenSettings,
+    ControlCenter,
 }
 
 struct Fonts {
@@ -560,7 +561,7 @@ impl MenuBar {
             }
             Item::Clock => sys::press_win_with('N'),
             Item::Wifi | Item::Battery | Item::Volume | Item::ControlCenter => {
-                sys::press_win_with('A')
+                return Some(Action::ControlCenter)
             }
             Item::App => {}
         }

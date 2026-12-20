@@ -94,6 +94,16 @@ jobs:
                   if (hwnd != IntPtr.Zero) GetWindowRect(hwnd, out rect);
                   return rect;
               }
+              public static RECT PanelRect() {
+                  RECT rect = new RECT();
+                  IntPtr hwnd = FindWindowW("VerreControlCenter", null);
+                  if (hwnd != IntPtr.Zero && IsWindowVisible(hwnd)) GetWindowRect(hwnd, out rect);
+                  return rect;
+              }
+              public static void Escape() {
+                  keybd_event(0x1b, 0, 0, UIntPtr.Zero);
+                  keybd_event(0x1b, 0, 2, UIntPtr.Zero);
+              }
               public static RECT WorkArea() {
                   RECT rect;
                   SystemParametersInfoW(0x30, 0, out rect, 0);
@@ -231,6 +241,41 @@ jobs:
           "Shell working set: {0:N1} MB, private {1:N1} MB" -f ($shell.WorkingSet64 / 1MB), ($shell.PrivateMemorySize64 / 1MB)
           "Shell CPU time over 10 s idle: {0:N3} s" -f $idle
           if ($idle -gt 0.1) { throw "shell is not idle" }
+
+          $personalize = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+          function Get-LightTheme { (Get-ItemProperty $personalize -ErrorAction SilentlyContinue).AppsUseLightTheme }
+          $originalLight = Get-LightTheme
+          "Apps light theme before: $originalLight"
+          Send-Verre "Verre.ToggleControlCenter"
+          $panel = [Ipc]::PanelRect()
+          Write-Host ("Control Centre: {0},{1} to {2},{3}" -f $panel.Left, $panel.Top, $panel.Right, $panel.Bottom)
+          if ($panel.Right -le $panel.Left) { throw "control centre did not open" }
+          if ($panel.Right -gt $screen.Right -or $panel.Top -lt $bar.Bottom) { throw "control centre is not below the menu bar on the right" }
+          Save-Screenshot "$PWD\control-center.png" ($panel.Bottom + 20)
+          [Ipc]::Escape()
+          Start-Sleep -Seconds 1
+          if ([Ipc]::PanelRect().Right -gt 0) { throw "Esc did not close the control centre" }
+          if ((Get-Content $log -Raw) -notmatch "control centre closed") { throw "control centre close not logged" }
+
+          # Without a battery the dark mode tile is the wide one right of Focus, third row
+          Send-Verre "Verre.ToggleControlCenter"
+          $panel = [Ipc]::PanelRect()
+          [Ipc]::Click($panel.Left + 247, $panel.Top + 207)
+          Start-Sleep -Seconds 2
+          $light = Get-LightTheme
+          "Apps light theme after the dark mode tile: $light"
+          if ($light -ne 0) { throw "dark mode tile did not switch Windows to dark" }
+          Save-Screenshot "$PWD\control-center-dark.png" ($panel.Bottom + 20)
+          [Ipc]::Click($panel.Left + 247, $panel.Top + 207)
+          Start-Sleep -Seconds 2
+          if ((Get-LightTheme) -ne 1) { throw "dark mode tile did not switch back to light" }
+          [Ipc]::SetCursorPos($screen.Width / 2, $screen.Height / 2) | Out-Null
+          [Ipc]::Click($screen.Width / 2, $screen.Height / 2)
+          Start-Sleep -Seconds 1
+          if ([Ipc]::PanelRect().Right -gt 0) { throw "control centre did not close when it lost focus" }
+          if ($null -ne $originalLight) { Set-ItemProperty $personalize AppsUseLightTheme $originalLight }
+          $shell.Refresh()
+          "Shell working set after the control centre: {0:N1} MB, private {1:N1} MB" -f ($shell.WorkingSet64 / 1MB), ($shell.PrivateMemorySize64 / 1MB)
           Stop-Process -Id $notepad.Id
 
           "Restarting Explorer"
@@ -301,16 +346,16 @@ jobs:
           Wait-Process -Id $settings.Id -Timeout 10 -ErrorAction SilentlyContinue
           # The single instance mutex can outlive the killed process for a moment
           Start-Sleep -Seconds 2
-          $settings = Start-Process smoke\verre.exe -ArgumentList "--settings", "dock" -PassThru -RedirectStandardError "$PWD\settings-err.txt"
+          $settings = Start-Process smoke\verre.exe -ArgumentList "--settings", "controlcentre" -PassThru -RedirectStandardError "$PWD\settings-err.txt"
           Start-Sleep -Seconds 5
           [System.Drawing.Graphics]::FromImage($bitmap).CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
-          $bitmap.Save("$PWD\settings-dock.png")
-          "Dock screenshot (base64 PNG):"
-          [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\settings-dock.png"))
+          $bitmap.Save("$PWD\settings-control-center.png")
+          "Control Centre screenshot (base64 PNG):"
+          [Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\settings-control-center.png"))
           if ($settings.HasExited) {
               Get-Content "$PWD\settings-err.txt"
               Get-Content "$env:LOCALAPPDATA\Verre\logs\verre.log" -Tail 20
-              throw "settings with the dock section exited with $($settings.ExitCode)"
+              throw "settings with the control centre section exited with $($settings.ExitCode)"
           }
           Stop-Process -Id $settings.Id
       - uses: actions/upload-artifact@v4

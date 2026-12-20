@@ -31,6 +31,12 @@ pub fn network() -> Network {
     }
 }
 
+pub fn network_name() -> Option<String> {
+    let profile = NetworkInformation::GetInternetConnectionProfile().ok()?;
+    let name = profile.ProfileName().ok()?.to_string_lossy();
+    (!name.is_empty()).then_some(name)
+}
+
 pub struct NetworkWatcher(i64);
 
 impl NetworkWatcher {

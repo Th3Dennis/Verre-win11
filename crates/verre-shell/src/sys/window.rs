@@ -24,11 +24,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetMessageW, IsIconic, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
     RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, ShowWindow,
     TranslateMessage, HTCLIENT, IDC_ARROW, MA_NOACTIVATE, MSG, PBT_POWERSETTINGCHANGE, SM_CXSMICON,
-    SW_RESTORE, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_CONTEXTMENU,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_POWERBROADCAST, WM_RBUTTONUP,
-    WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SW_RESTORE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED,
+    WM_CLOSE, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_HOTKEY,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCCALCSIZE,
+    WM_NCHITTEST, WM_PAINT, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMECHANGE,
+    WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 
 pub const TRAY_CALLBACK: u32 = WM_APP + 1;
@@ -39,11 +40,12 @@ const AUDIO_DEVICE_CHANGED: u32 = WM_APP + 5;
 const FOREGROUND_CHANGED: u32 = WM_APP + 6;
 const TASKBAR_SHOWN: u32 = WM_APP + 7;
 const WINDOWS_CHANGED: u32 = WM_APP + 8;
+const CONTROLS_CHANGED: u32 = WM_APP + 9;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 pub const CLOCK_TIMER: usize = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DockInput {
+pub enum Input {
     Move { x: i32, y: i32 },
     Leave,
     Down { x: i32, y: i32 },
@@ -52,6 +54,8 @@ pub enum DockInput {
     CaptureLost,
     Timer(usize),
     AppBar { notification: u32, flag: bool },
+    Key(u32),
+    Deactivated,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,11 +78,14 @@ pub enum Event {
     VolumeChanged,
     AudioDeviceChanged,
     WindowsChanged,
-    Dock(DockInput),
+    ControlsChanged,
+    Hotkey(i32),
+    Dock(Input),
+    Panel(Input),
 }
 
 struct Registered {
-    ipc: [(u32, Message); 4],
+    ipc: [(u32, Message); Message::ALL.len()],
     taskbar_created: u32,
 }
 
@@ -133,6 +140,8 @@ fn translate_main(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Event> {
         AUDIO_DEVICE_CHANGED => Some(Event::AudioDeviceChanged),
         FOREGROUND_CHANGED => Some(Event::Foreground),
         TASKBAR_SHOWN => Some(Event::TaskbarShown),
+        CONTROLS_CHANGED => Some(Event::ControlsChanged),
+        WM_HOTKEY => Some(Event::Hotkey(wparam.0 as i32)),
         WINDOWS_CHANGED => {
             WINDOWS_PENDING.store(false, Ordering::Release);
             Some(Event::WindowsChanged)
@@ -227,10 +236,26 @@ extern "system" fn bar_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+fn surface_event<const PANEL: bool>(input: Input) -> Event {
+    if PANEL {
+        Event::Panel(input)
+    } else {
+        Event::Dock(input)
+    }
+}
+
+// Layered surfaces: the dock never takes focus, the Control Centre panel does so it can close on focus loss
+extern "system" fn surface_wndproc<const PANEL: bool>(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     let point = || split_point(lparam.0 as usize);
     let input = match msg {
-        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEACTIVATE if !PANEL => return LRESULT(MA_NOACTIVATE as isize),
+        WM_KEYDOWN => Some(Input::Key(wparam.0 as u32)),
+        WM_ACTIVATE if wparam.0 & 0xffff == WA_INACTIVE as usize => Some(Input::Deactivated),
         WM_MOUSEMOVE => {
             let mut track = TRACKMOUSEEVENT {
                 cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -241,29 +266,29 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             // SAFETY: track is a valid TRACKMOUSEEVENT for our own window.
             let _ = unsafe { TrackMouseEvent(&mut track) };
             let (x, y) = point();
-            Some(DockInput::Move { x, y })
+            Some(Input::Move { x, y })
         }
-        WM_MOUSELEAVE => Some(DockInput::Leave),
+        WM_MOUSELEAVE => Some(Input::Leave),
         WM_LBUTTONDOWN => {
             // SAFETY: captures the mouse for our own window while a button is down.
             unsafe { SetCapture(hwnd) };
             let (x, y) = point();
-            Some(DockInput::Down { x, y })
+            Some(Input::Down { x, y })
         }
         WM_LBUTTONUP => {
             let (x, y) = point();
-            push_event(Event::Dock(DockInput::Up { x, y }));
+            push_event(surface_event::<PANEL>(Input::Up { x, y }));
             // SAFETY: releases the capture taken on button down.
             let _ = unsafe { ReleaseCapture() };
             return LRESULT(0);
         }
         WM_RBUTTONUP => {
             let (x, y) = point();
-            Some(DockInput::Menu { x, y })
+            Some(Input::Menu { x, y })
         }
-        WM_CAPTURECHANGED => Some(DockInput::CaptureLost),
-        WM_TIMER => Some(DockInput::Timer(wparam.0)),
-        APPBAR_CALLBACK => Some(DockInput::AppBar {
+        WM_CAPTURECHANGED => Some(Input::CaptureLost),
+        WM_TIMER => Some(Input::Timer(wparam.0)),
+        APPBAR_CALLBACK => Some(Input::AppBar {
             notification: wparam.0 as u32,
             flag: lparam.0 != 0,
         }),
@@ -279,7 +304,7 @@ extern "system" fn dock_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
     };
     match input {
         Some(input) => {
-            push_event(Event::Dock(input));
+            push_event(surface_event::<PANEL>(input));
             LRESULT(0)
         }
         // SAFETY: forwards the unmodified message to the default handler.
@@ -348,6 +373,11 @@ impl OwnedWindow {
         unsafe { SetTimer(Some(self.0), id, ms, None) };
     }
 
+    pub fn show(&self) {
+        // SAFETY: the window handle is owned by self and still alive.
+        let _ = unsafe { ShowWindow(self.0, SW_SHOW) };
+    }
+
     pub fn kill_timer(&self, id: usize) {
         // SAFETY: killing a timer of our own window, unknown ids fail harmlessly.
         let _ = unsafe { KillTimer(Some(self.0), id) };
@@ -406,10 +436,19 @@ pub fn create_bar_window(class: &str) -> Result<OwnedWindow> {
     .map(OwnedWindow)
 }
 
+pub fn create_panel_window(class: &str) -> Result<OwnedWindow> {
+    create(
+        class,
+        surface_wndproc::<true>,
+        WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+    )
+    .map(OwnedWindow)
+}
+
 pub fn create_dock_window(class: &str) -> Result<OwnedWindow> {
     create(
         class,
-        dock_wndproc,
+        surface_wndproc::<false>,
         WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
     )
     .inspect(|hwnd| allow_from_explorer(*hwnd, APPBAR_CALLBACK))
@@ -439,6 +478,10 @@ pub fn notify_audio_device_changed() {
 // WinEvent callbacks run inside GetMessageW, so a posted message is needed to wake the loop
 pub fn notify_foreground_changed() {
     post_to_main(FOREGROUND_CHANGED);
+}
+
+pub fn notify_controls_changed() {
+    post_to_main(CONTROLS_CHANGED);
 }
 
 pub fn notify_windows_changed() {
