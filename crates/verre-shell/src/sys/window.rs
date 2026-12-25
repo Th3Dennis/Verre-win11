@@ -130,8 +130,7 @@ thread_local! {
     static EVENTS: RefCell<VecDeque<Event>> = RefCell::default();
 }
 
-// Sent messages (tray, AppBar, setting changes) run inside GetMessageW without ending it,
-// so the first queued event also posts a message that makes the loop drain the queue
+// Sent messages run inside GetMessageW without ending it, so wake the loop with a posted one
 pub fn push_event(event: Event) {
     let first = EVENTS.with_borrow_mut(|events| {
         if events.contains(&event) {
@@ -164,9 +163,7 @@ fn split_point(value: usize) -> (i32, i32) {
     (x.into(), y.into())
 }
 
-// Left and right click both open the menu, returns where.
-// NOTIFYICON_VERSION_4 sends the anchor point in wparam and the icon id above the event in lparam.
-// Hosts that ignore NIM_SETVERSION send the icon id in wparam and a plain mouse message in lparam.
+// Version 4 sends the point in wparam and id<<16|event in lparam, older hosts send id and a mouse message
 fn tray_menu_point(wparam: usize, lparam: usize) -> Option<(i32, i32)> {
     let version_4 = (lparam >> 16) & 0xffff == TRAY_ICON_ID;
     match (lparam & 0xffff) as u32 {
