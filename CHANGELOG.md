@@ -4,6 +4,7 @@
 
 - Each widget is its own window and can be dragged anywhere on its own. Positions are saved per widget, an old saved position moves the calendar and the weather keeps its place next to it.
 - Widgets can be locked with a right click or in settings. Locked widgets let the mouse through to the desktop.
+- The Wi-Fi, sound and battery panels only load the system services they show instead of all of the Control Centre's.
 
 ## 0.2.1
 
