@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.2
+
+- Each widget is its own window and can be dragged anywhere on its own. Positions are saved per widget, an old saved position moves the calendar and the weather keeps its place next to it.
+- Widgets can be locked with a right click or in settings. Locked widgets let the mouse through to the desktop.
+
 ## 0.2.1
 
 - Fixed clicks on Verre's tray icon doing nothing while the skin is off. Explorer sends the click instead of posting it, and the message loop only noticed it with the next posted message.

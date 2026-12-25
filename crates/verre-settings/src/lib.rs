@@ -612,19 +612,21 @@ impl App {
                     changed |= slider_done(&size);
                 });
                 theme.divider(ui);
-                theme.row(ui, "Position", |ui| {
-                    if ui
-                        .add_enabled(widgets.position.is_some(), egui::Button::new("Reset"))
-                        .clicked()
-                    {
-                        widgets.position = None;
+                changed |= theme.toggle_row(ui, "Lock widgets", &mut widgets.locked);
+                theme.divider(ui);
+                theme.row(ui, "Positions", |ui| {
+                    let moved =
+                        widgets.calendar_position.is_some() || widgets.weather_position.is_some();
+                    if ui.add_enabled(moved, egui::Button::new("Reset")).clicked() {
+                        widgets.calendar_position = None;
+                        widgets.weather_position = None;
                         changed = true;
                     }
                 });
             });
             theme.note(
                 ui,
-                "Drag the widgets to move them. Hold Ctrl and turn the mouse wheel over them to change their size.",
+                "Drag each widget to move it, and hold Ctrl and turn the mouse wheel over one to change the size. Right click a widget to lock them. Locked widgets ignore the mouse until you unlock them here.",
             );
             theme.group_label(ui, "Weather");
             theme.card(ui, |ui| {

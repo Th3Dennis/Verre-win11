@@ -33,8 +33,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, SetWindowPos, HTCAPTION, HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, WINDOWPOS, WM_EXITSIZEMOVE, WM_MOUSEWHEEL, WM_WINDOWPOSCHANGING,
+    GetWindowLongPtrW, GetWindowRect, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HTCAPTION,
+    HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, WINDOWPOS,
+    WM_EXITSIZEMOVE, WM_MOUSEWHEEL, WM_NCRBUTTONUP, WM_WINDOWPOSCHANGING, WS_EX_TRANSPARENT,
 };
 
 pub const TRAY_CALLBACK: u32 = WM_APP + 1;
@@ -102,8 +103,12 @@ pub enum Event {
     ControlsChanged,
     WidgetsReady,
     WidgetTimer(usize),
-    WidgetMoved,
+    WidgetMoved(isize),
     WidgetZoom(bool),
+    WidgetMenu {
+        x: i32,
+        y: i32,
+    },
     TrayChanged,
     Hotkey(i32),
     Dock(Input),
@@ -462,6 +467,22 @@ impl OwnedWindow {
         let _ = unsafe { ShowWindow(self.0, SW_HIDE) };
     }
 
+    pub fn set_click_through(&self, on: bool) {
+        // SAFETY: reads and updates the extended style of our own window.
+        unsafe {
+            let style = GetWindowLongPtrW(self.0, GWL_EXSTYLE);
+            let transparent = WS_EX_TRANSPARENT.0 as isize;
+            let next = if on {
+                style | transparent
+            } else {
+                style & !transparent
+            };
+            if next != style {
+                SetWindowLongPtrW(self.0, GWL_EXSTYLE, next);
+            }
+        }
+    }
+
     pub fn position(&self) -> (i32, i32) {
         let mut rect = RECT::default();
         // SAFETY: rect is a valid out pointer for our own window.
@@ -587,7 +608,7 @@ pub fn notify_widgets_ready() {
     post_to_main(WIDGETS_READY);
 }
 
-// Widgets stay under every other window and let the mouse through to the desktop
+// Widgets stay under every other window, locked ones let the mouse through to the desktop
 extern "system" fn widget_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_WINDOWPOSCHANGING => {
@@ -603,7 +624,12 @@ extern "system" fn widget_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         // Dragging anywhere moves the widgets with the system move loop
         WM_NCHITTEST => LRESULT(HTCAPTION as isize),
         WM_EXITSIZEMOVE => {
-            push_event(Event::WidgetMoved);
+            push_event(Event::WidgetMoved(hwnd.0 as isize));
+            LRESULT(0)
+        }
+        WM_NCRBUTTONUP => {
+            let (x, y) = split_point(lparam.0 as usize);
+            push_event(Event::WidgetMenu { x, y });
             LRESULT(0)
         }
         WM_MOUSEWHEEL if wparam.0 & MK_CONTROL_FLAG != 0 => {
