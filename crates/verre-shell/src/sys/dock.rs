@@ -1,7 +1,7 @@
 use windows::core::Result;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::Shell::{
-    SHAppBarMessage, ABE_BOTTOM, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA,
+    ABE_BOTTOM, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, HWND_BOTTOM, HWND_TOPMOST, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOMOVE,
@@ -9,6 +9,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::bar::Monitor;
+use super::tray_host::appbar_message;
 use super::window::{create_dock_window, OwnedWindow, APPBAR_CALLBACK};
 
 // Layered dock window that is also a bottom edge AppBar for the space it reserves
@@ -21,8 +22,7 @@ impl DockWindow {
     pub fn create(class: &str) -> Result<Self> {
         let window = create_dock_window(class)?;
         let mut data = Self::data(window.hwnd());
-        // SAFETY: data is a valid APPBARDATA for our window.
-        let registered = unsafe { SHAppBarMessage(ABM_NEW, &mut data) } != 0;
+        let registered = appbar_message(ABM_NEW, &mut data) != 0;
         Ok(Self { window, registered })
     }
 
@@ -52,12 +52,9 @@ impl DockWindow {
         if !self.registered {
             return monitor.bottom;
         }
-        // SAFETY: data is a valid APPBARDATA for our registered window.
-        unsafe {
-            SHAppBarMessage(ABM_QUERYPOS, &mut data);
-            data.rc.top = data.rc.bottom - height;
-            SHAppBarMessage(ABM_SETPOS, &mut data);
-        }
+        appbar_message(ABM_QUERYPOS, &mut data);
+        data.rc.top = data.rc.bottom - height;
+        appbar_message(ABM_SETPOS, &mut data);
         data.rc.bottom
     }
 
@@ -92,8 +89,7 @@ impl Drop for DockWindow {
     fn drop(&mut self) {
         if self.registered {
             let mut data = Self::data(self.window.hwnd());
-            // SAFETY: unregisters our own AppBar before the window is destroyed.
-            unsafe { SHAppBarMessage(ABM_REMOVE, &mut data) };
+            appbar_message(ABM_REMOVE, &mut data);
         }
     }
 }

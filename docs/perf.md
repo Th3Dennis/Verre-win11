@@ -14,6 +14,7 @@ Measured on the release build. Budget: 0 % idle CPU, under 30 MB working set, bi
 | M7 | 4,308 KB | 0 % (16 ms CPU over 10 s idle) | 29.8 MB shell (11.4 MB private) | One bar window and surface per display; CI has a single display. M6 measured 29.4 MB on the same path |
 | 0.2.1 | 4,350 KB | 0 % (0 to 47 ms CPU over 60 s idle) | 40.4 to 42.7 MB shell (14.4 to 15.6 MB private) | Over the working set budget. Measured on a PC with two displays (primary 4K at 150 %), not on the single display CI runner, see below. Around 50 openings of each panel kept private memory below 25 MB, moving up and down |
 | 0.2.2 | 4,351 KB | not measured | 47.1 to 47.3 MB (17.0 to 17.8 MB private) after opening the background apps, Wi-Fi and sound panels twice | Status panels open only the backend they show. The same steps gave 53.6 to 58.4 MB (19.0 to 19.1 MB private) with 0.2.1 |
+| 0.2.3 | 4,370 KB | not measured | 30.3 to 31.2 MB shell (6.6 to 7.4 MB private) | Same PC with two displays and a Store app without its own icon in the dock, calendar widget off. 42.3 to 44.1 MB (15.4 to 16.3 MB private) before, with the calendar on. Icons Windows has to look up come from the `verre --icon` helper, about 0.1 to 0.2 s once per app |
 
 ## Where the 0.2 working set goes
 

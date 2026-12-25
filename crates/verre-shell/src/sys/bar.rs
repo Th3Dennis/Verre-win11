@@ -6,13 +6,14 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::{
-    SHAppBarMessage, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA,
+    ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, SetWindowPos, HWND_BOTTOM, HWND_TOPMOST, MONITORINFOF_PRIMARY, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
 };
 
+use super::tray_host::appbar_message;
 use super::window::{create_bar_window, OwnedWindow, APPBAR_CALLBACK};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,8 +106,7 @@ impl BarWindow {
     pub fn create(class: &str) -> Result<Self> {
         let window = create_bar_window(class)?;
         let mut data = Self::data(window.hwnd());
-        // SAFETY: data is a valid APPBARDATA for our window.
-        let registered = unsafe { SHAppBarMessage(ABM_NEW, &mut data) } != 0;
+        let registered = appbar_message(ABM_NEW, &mut data) != 0;
         Ok(Self { window, registered })
     }
 
@@ -135,12 +135,9 @@ impl BarWindow {
             bottom: monitor.top + height,
         };
         if self.registered {
-            // SAFETY: data is a valid APPBARDATA for our registered window.
-            unsafe {
-                SHAppBarMessage(ABM_QUERYPOS, &mut data);
-                data.rc.bottom = data.rc.top + height;
-                SHAppBarMessage(ABM_SETPOS, &mut data);
-            }
+            appbar_message(ABM_QUERYPOS, &mut data);
+            data.rc.bottom = data.rc.top + height;
+            appbar_message(ABM_SETPOS, &mut data);
         }
         let rc = data.rc;
         // SAFETY: positions our own window.
@@ -179,8 +176,7 @@ impl Drop for BarWindow {
     fn drop(&mut self) {
         if self.registered {
             let mut data = Self::data(self.window.hwnd());
-            // SAFETY: unregisters our own AppBar before the window is destroyed.
-            unsafe { SHAppBarMessage(ABM_REMOVE, &mut data) };
+            appbar_message(ABM_REMOVE, &mut data);
         }
     }
 }
