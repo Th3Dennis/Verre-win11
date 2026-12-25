@@ -253,10 +253,18 @@ fn has_extension(path: &Path, extensions: &[&str]) -> bool {
 
 pub fn shortcut_target(path: &Path) -> Option<PathBuf> {
     let parsed = read_shortcut(path)
-        .and_then(|s| s.target)
+        .and_then(|link| link.target.clone().or_else(|| explorer_target(&link)))
         .map(|t| expanded(&t))
         .filter(|t| t.exists());
     parsed.or_else(|| com_shortcut_target(path))
+}
+
+// The File Explorer pin only names a shell folder. COM finds no path for it either, but loads the shell DLLs trying
+fn explorer_target(link: &shortcut::Shortcut) -> Option<String> {
+    let icon = link.icon.as_ref().filter(|_| link.icon_index == 0)?;
+    icon.to_ascii_lowercase()
+        .ends_with(r"\explorer.exe")
+        .then(|| icon.clone())
 }
 
 fn com_shortcut_target(path: &Path) -> Option<PathBuf> {
@@ -509,5 +517,20 @@ mod tests {
         let mut premultiplied = vec![100, 50, 25, 128];
         fix_alpha(&mut premultiplied);
         assert_eq!(premultiplied, vec![100, 50, 25, 128]);
+    }
+
+    #[test]
+    fn explorer_pin_resolves_without_com() {
+        let mut link = shortcut::Shortcut {
+            target: None,
+            icon: Some(r"%windir%\explorer.exe".into()),
+            icon_index: 0,
+        };
+        assert_eq!(explorer_target(&link), link.icon);
+        link.icon_index = 5;
+        assert_eq!(explorer_target(&link), None);
+        link.icon = Some(r"C:\Apps\zed.exe".into());
+        link.icon_index = 0;
+        assert_eq!(explorer_target(&link), None);
     }
 }
