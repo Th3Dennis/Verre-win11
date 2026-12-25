@@ -26,21 +26,23 @@ pub fn taskbar_pins() -> Vec<PathBuf> {
     order_by_favorites(links, &favorites)
 }
 
-// The Favorites blob names every pinned shortcut file in taskbar order
+// The Favorites blob names every pinned shortcut file in taskbar order, at any byte offset
 fn order_by_favorites(mut links: Vec<PathBuf>, favorites: &[u8]) -> Vec<PathBuf> {
-    let haystack: Vec<u16> = favorites
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| u16::from_le_bytes(*pair))
-        .collect();
     let position = |path: &PathBuf| {
-        let name: Vec<u16> = path
+        let name: Vec<u8> = path
             .file_name()
-            .map(|n| n.to_string_lossy().encode_utf16().collect())
+            .map(|n| {
+                n.to_string_lossy()
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes)
+                    .collect()
+            })
             .unwrap_or_default();
-        haystack
-            .windows(name.len().max(1))
+        if name.is_empty() {
+            return usize::MAX;
+        }
+        favorites
+            .windows(name.len())
             .position(|w| w == name.as_slice())
             .unwrap_or(usize::MAX)
     };
