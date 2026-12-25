@@ -54,7 +54,7 @@ pub fn month_grid(year: i32, month: u32, first_day: u32) -> Vec<[Option<u32>; 7]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub enum Kind {
     Calendar,
     Weather,
 }
@@ -146,7 +146,7 @@ fn kinds(config: &WidgetsConfig) -> Vec<Kind> {
     kinds
 }
 
-// Runs in the `verre --widgets` helper: fetches the forecast, draws both tiles and hands back the pixels
+// Runs in the `verre --widgets` helper: fetches the forecast, draws the tiles side by side and hands back the pixels
 pub fn render_frame(config: &Config) -> Result<Option<Frame>, ShellError> {
     let widgets = &config.widgets;
     let kinds = kinds(widgets);
@@ -170,8 +170,8 @@ pub fn render_frame(config: &Config) -> Result<Option<Frame>, ShellError> {
     let monitor = sys::primary_monitor();
     let dpi = monitor.dpi as f32 * zoom(widgets.scale);
     let scale = dpi / 96.0;
-    let width = kinds.len() as f32 * SIZE + (kinds.len() - 1) as f32 * GAP;
-    let size = ((width * scale).ceil() as u32, (SIZE * scale).ceil() as u32);
+    let tile = (SIZE * scale).ceil() as u32;
+    let size = (tile * kinds.len() as u32, tile);
     let factory = Factory::shared()?;
     let fonts = Fonts::new(&factory, config.appearance.font_scale)?;
     let target = factory.layered(size.0, size.1, dpi)?;
@@ -185,7 +185,7 @@ pub fn render_frame(config: &Config) -> Result<Option<Frame>, ShellError> {
             palette: &palette,
         };
         for (i, kind) in kinds.iter().enumerate() {
-            let left = i as f32 * (SIZE + GAP);
+            let left = (i as u32 * tile) as f32 / scale;
             let rect = Rect::new(left, 0.0, left + SIZE, SIZE);
             painter.glass(rect);
             match kind {
@@ -221,35 +221,74 @@ pub fn zoom(scale: f32) -> f32 {
 
 // Moving or zooming the widgets ends up in the config so it survives a restart
 pub enum Change {
-    Moved([i32; 2]),
+    Moved(Vec<(Kind, [i32; 2])>),
     Zoomed(f32),
+    Menu { x: i32, y: i32 },
+}
+
+pub fn store_position(config: &mut WidgetsConfig, kind: Kind, position: [i32; 2]) {
+    match kind {
+        Kind::Calendar => config.calendar_position = Some(position),
+        Kind::Weather => config.weather_position = Some(position),
+    }
+}
+
+fn saved_position(config: &WidgetsConfig, kind: Kind) -> Option<[i32; 2]> {
+    match kind {
+        Kind::Calendar => config.calendar_position,
+        Kind::Weather => config.weather_position,
+    }
+}
+
+// Unmoved tiles keep the old row layout, starting where the calendar was or below the menu bar
+fn default_position(config: &WidgetsConfig, bar_height: f32, index: usize) -> [i32; 2] {
+    let [left, top] = config
+        .calendar_position
+        .unwrap_or([MARGIN as i32, (bar_height + MARGIN) as i32]);
+    let step = SIZE * zoom(config.scale) + GAP;
+    [left + (index as f32 * step).round() as i32, top]
+}
+
+fn tile_pixels(frame: &Frame, index: usize) -> Vec<u8> {
+    let tile = frame.height as usize;
+    let stride = frame.width as usize * 4;
+    let offset = index * tile * 4;
+    frame
+        .pixels
+        .chunks_exact(stride)
+        .flat_map(|row| &row[offset..offset + tile * 4])
+        .copied()
+        .collect()
 }
 
 // The shell side only positions the window and shows pixels a helper process drew, so text rendering
 // and the HTTP stack never load into the long running shell
 pub struct Widgets {
-    window: OwnedWindow,
+    windows: [(Kind, OwnedWindow); 2],
+    shown: Vec<Kind>,
     config: WidgetsConfig,
     bar_height: f32,
     inbox: Inbox,
     busy: bool,
     again: bool,
     failed: bool,
-    visible: bool,
 }
 
 impl Widgets {
     pub fn new(config: &Config) -> Result<Self, ShellError> {
-        let window = sys::create_widget_window(WIDGET_CLASS)?;
+        let windows = [
+            (Kind::Calendar, sys::create_widget_window(WIDGET_CLASS)?),
+            (Kind::Weather, sys::create_widget_window(WIDGET_CLASS)?),
+        ];
         let mut widgets = Self {
-            window,
+            windows,
+            shown: Vec::new(),
             config: config.widgets.clone(),
             bar_height: 0.0,
             inbox: Arc::new(Mutex::new(None)),
             busy: false,
             again: false,
             failed: false,
-            visible: false,
         };
         widgets.apply_config(config);
         log::info!("widgets shown");
@@ -263,24 +302,54 @@ impl Widgets {
         } else {
             0.0
         };
+        for (_, window) in &self.windows {
+            window.set_click_through(self.config.locked);
+        }
         self.schedule_midnight();
         self.refresh();
     }
 
-    pub fn handle(&mut self, event: Event) -> Option<Change> {
-        match event {
-            Event::WidgetMoved => {
-                let monitor = sys::primary_monitor();
-                let scale = monitor.dpi as f32 / 96.0;
-                let (x, y) = self.window.position();
+    // Timers live on the first window, it exists for as long as the widgets do
+    fn timer_window(&self) -> &OwnedWindow {
+        &self.windows[0].1
+    }
+
+    fn window(&self, kind: Kind) -> &OwnedWindow {
+        let (_, window) = self
+            .windows
+            .iter()
+            .find(|(k, _)| *k == kind)
+            .unwrap_or(&self.windows[0]);
+        window
+    }
+
+    // Saves where every shown tile is now, so moving one never shifts the others
+    fn positions(&self) -> Vec<(Kind, [i32; 2])> {
+        let monitor = sys::primary_monitor();
+        let scale = monitor.dpi as f32 / 96.0;
+        self.shown
+            .iter()
+            .map(|&kind| {
+                let (x, y) = self.window(kind).position();
                 let position = [
                     ((x - monitor.left) as f32 / scale).round() as i32,
                     ((y - monitor.top) as f32 / scale).round() as i32,
                 ];
-                self.config.position = Some(position);
-                log::info!("widgets moved to {}, {}", position[0], position[1]);
-                return Some(Change::Moved(position));
+                (kind, position)
+            })
+            .collect()
+    }
+
+    pub fn handle(&mut self, event: Event) -> Option<Change> {
+        match event {
+            Event::WidgetMoved(_) => {
+                let positions = self.positions();
+                for &(kind, position) in &positions {
+                    store_position(&mut self.config, kind, position);
+                }
+                return Some(Change::Moved(positions));
             }
+            Event::WidgetMenu { x, y } => return Some(Change::Menu { x, y }),
             Event::WidgetZoom(bigger) => {
                 let step = if bigger { 0.1 } else { -0.1 };
                 let next = zoom(((zoom(self.config.scale) + step) * 10.0).round() / 10.0);
@@ -307,13 +376,12 @@ impl Widgets {
         let now = sys::local_time();
         let (hour, minute) = now.clock();
         let left = (24 * 60 - (hour * 60 + minute)) * 60_000 - u32::from(now.second) * 1000;
-        self.window.set_timer(MIDNIGHT_TIMER, left + 500);
+        self.timer_window().set_timer(MIDNIGHT_TIMER, left + 500);
     }
 
     fn refresh(&mut self) {
         if kinds(&self.config).is_empty() {
-            self.window.hide();
-            self.visible = false;
+            self.show_only(&[]);
             return;
         }
         if self.busy {
@@ -366,7 +434,7 @@ impl Widgets {
             return;
         }
         let Some(frame) = frame else {
-            self.window
+            self.timer_window()
                 .set_timer(WEATHER_TIMER, RETRY_AFTER.as_millis() as u32);
             return;
         };
@@ -386,31 +454,48 @@ impl Widgets {
         } else {
             WEATHER_EVERY
         };
-        self.window
+        self.timer_window()
             .set_timer(WEATHER_TIMER, next.as_millis() as u32);
         self.show(&frame);
     }
 
+    fn show_only(&mut self, kinds: &[Kind]) {
+        for (kind, window) in &self.windows {
+            if !kinds.contains(kind) && self.shown.contains(kind) {
+                window.hide();
+            }
+        }
+        self.shown.retain(|kind| kinds.contains(kind));
+    }
+
     fn show(&mut self, frame: &Frame) {
+        let kinds = kinds(&self.config);
+        if frame.height == 0 || frame.width != frame.height * kinds.len() as u32 {
+            return;
+        }
+        self.show_only(&kinds);
         let monitor = sys::primary_monitor();
         let scale = monitor.dpi as f32 / 96.0;
-        let [left, top] = self
-            .config
-            .position
-            .unwrap_or([MARGIN as i32, (self.bar_height + MARGIN) as i32]);
-        let x = (monitor.left + (left as f32 * scale).round() as i32)
-            .clamp(monitor.left, monitor.right - frame.width as i32);
-        let y = (monitor.top + (top as f32 * scale).round() as i32)
-            .clamp(monitor.top, monitor.bottom - frame.height as i32);
-        let shown = Surface::from_pixels(frame.width, frame.height, &frame.pixels)
-            .and_then(|surface| surface.present(self.window.hwnd(), x, y, 1.0));
-        match shown {
-            Ok(()) if !self.visible => {
-                self.window.show_bottom();
-                self.visible = true;
+        let tile = frame.height as i32;
+        for (index, &kind) in kinds.iter().enumerate() {
+            let [left, top] = saved_position(&self.config, kind)
+                .unwrap_or_else(|| default_position(&self.config, self.bar_height, index));
+            let x = (monitor.left + (left as f32 * scale).round() as i32)
+                .clamp(monitor.left, monitor.right - tile);
+            let y = (monitor.top + (top as f32 * scale).round() as i32)
+                .clamp(monitor.top, monitor.bottom - tile);
+            let window = self.window(kind);
+            let shown =
+                Surface::from_pixels(frame.height, frame.height, &tile_pixels(frame, index))
+                    .and_then(|surface| surface.present(window.hwnd(), x, y, 1.0));
+            match shown {
+                Ok(()) if !self.shown.contains(&kind) => {
+                    window.show_bottom();
+                    self.shown.push(kind);
+                }
+                Ok(()) => {}
+                Err(e) => log::error!("widget present failed: {e}"),
             }
-            Ok(()) => {}
-            Err(e) => log::error!("widget present failed: {e}"),
         }
     }
 }
@@ -681,6 +766,31 @@ mod tests {
         assert_eq!(Frame::decode(&frame.encode()), Some(frame));
         assert_eq!(Frame::decode(b"VWF1"), None);
         assert_eq!(Frame::decode(b"nope"), None);
+    }
+
+    #[test]
+    fn splits_frame_into_tiles() {
+        let pixels: Vec<u8> = (0..4 * 2 * 4).map(|i| i as u8).collect();
+        let frame = Frame {
+            width: 4,
+            height: 2,
+            weather_failed: false,
+            pixels,
+        };
+        assert_eq!(
+            tile_pixels(&frame, 0),
+            [0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23]
+        );
+        assert_eq!(tile_pixels(&frame, 1)[..4], [8, 9, 10, 11]);
+    }
+
+    #[test]
+    fn unmoved_tiles_keep_the_row_layout() {
+        let mut config = WidgetsConfig::default();
+        assert_eq!(default_position(&config, 30.0, 0), [20, 50]);
+        assert_eq!(default_position(&config, 30.0, 1), [202, 50]);
+        config.calendar_position = Some([100, 200]);
+        assert_eq!(default_position(&config, 30.0, 1), [282, 200]);
     }
 
     #[test]

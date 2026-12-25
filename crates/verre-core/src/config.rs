@@ -213,8 +213,11 @@ pub struct Widgets {
     pub longitude: f64,
     pub fahrenheit: bool,
     pub scale: f32,
+    pub locked: bool,
+    #[serde(alias = "position", skip_serializing_if = "Option::is_none")]
+    pub calendar_position: Option<[i32; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub position: Option<[i32; 2]>,
+    pub weather_position: Option<[i32; 2]>,
 }
 
 impl Default for Widgets {
@@ -228,7 +231,9 @@ impl Default for Widgets {
             longitude: 0.0,
             fahrenheit: false,
             scale: 1.0,
-            position: None,
+            locked: false,
+            calendar_position: None,
+            weather_position: None,
         }
     }
 }
@@ -409,6 +414,14 @@ mod tests {
         assert_eq!(config.dock.display, DockDisplay::Active);
         assert!(Config::default().menubar.all_displays);
         assert_eq!(Config::default().dock.display, DockDisplay::Primary);
+    }
+
+    #[test]
+    fn old_widget_position_moves_the_calendar() {
+        let config: Config = toml::from_str("[widgets]\nposition = [40, 80]\n").unwrap();
+        assert_eq!(config.widgets.calendar_position, Some([40, 80]));
+        assert_eq!(config.widgets.weather_position, None);
+        assert!(!config.widgets.locked);
     }
 
     #[test]

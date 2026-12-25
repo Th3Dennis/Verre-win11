@@ -29,6 +29,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW,
 };
 
+use verre_core::shortcut;
+
 use super::system::{key, process_path, read_wide};
 use super::window::notify_windows_changed;
 
@@ -236,7 +238,28 @@ pub fn launch(path: &Path, args: Option<&str>) -> bool {
     result.0 as usize > 32
 }
 
+fn read_shortcut(path: &Path) -> Option<shortcut::Shortcut> {
+    shortcut::parse(&std::fs::read(path).ok()?)
+}
+
+fn expanded(path: &str) -> PathBuf {
+    PathBuf::from(crate::dock::expand_env(path))
+}
+
+fn has_extension(path: &Path, extensions: &[&str]) -> bool {
+    path.extension()
+        .is_some_and(|e| extensions.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
 pub fn shortcut_target(path: &Path) -> Option<PathBuf> {
+    let parsed = read_shortcut(path)
+        .and_then(|s| s.target)
+        .map(|t| expanded(&t))
+        .filter(|t| t.exists());
+    parsed.or_else(|| com_shortcut_target(path))
+}
+
+fn com_shortcut_target(path: &Path) -> Option<PathBuf> {
     let mut buf = [0u16; 1024];
     // SAFETY: COM is initialised on this thread, buf outlives GetPath.
     unsafe {
@@ -337,7 +360,7 @@ pub fn icon_pixels(icon: HICON) -> Option<Icon> {
 }
 
 // Reads the icon straight from the exe resources, which keeps the heavy shell namespace DLLs out of the process
-fn exe_icon(path: &Path, size: u32) -> Option<Icon> {
+fn exe_icon(path: &Path, index: i32, size: u32) -> Option<Icon> {
     let mut name = [0u16; 260];
     let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
     if wide.len() >= name.len() {
@@ -349,7 +372,7 @@ fn exe_icon(path: &Path, size: u32) -> Option<Icon> {
     unsafe {
         let count = PrivateExtractIconsW(
             &name,
-            0,
+            index,
             size as i32,
             size as i32,
             Some(&mut icons),
@@ -384,13 +407,28 @@ fn shell_icon(path: &Path, size: u32) -> Option<Icon> {
     }
 }
 
-pub fn icon(path: &Path, size: u32) -> Option<Icon> {
-    let exe = path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
-    exe.then(|| exe_icon(path, size))
+// Icons of shortcuts come from their target or icon file when that is an exe, dll or ico, as the shell would show
+fn shortcut_icon(path: &Path, size: u32) -> Option<Icon> {
+    let link = read_shortcut(path)?;
+    let (file, index) = match (&link.icon, &link.target) {
+        (Some(icon), _) => (expanded(icon), link.icon_index),
+        (None, Some(target)) => (expanded(target), 0),
+        (None, None) => return None,
+    };
+    has_extension(&file, &["exe", "dll", "ico"])
+        .then(|| exe_icon(&file, index, size))
         .flatten()
-        .or_else(|| shell_icon(path, size))
+}
+
+pub fn icon(path: &Path, size: u32) -> Option<Icon> {
+    let own = if has_extension(path, &["exe"]) {
+        exe_icon(path, 0, size)
+    } else if has_extension(path, &["lnk"]) {
+        shortcut_icon(path, size)
+    } else {
+        None
+    };
+    own.or_else(|| shell_icon(path, size))
 }
 
 unsafe extern "system" fn windows_callback(

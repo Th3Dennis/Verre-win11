@@ -35,6 +35,7 @@ const MENU_SETTINGS: u32 = 1;
 const MENU_TOGGLE: u32 = 2;
 const MENU_RESTORE: u32 = 3;
 const MENU_QUIT: u32 = 4;
+const MENU_LOCK_WIDGETS: u32 = 5;
 const HOTKEY_CONTROL_CENTER: i32 = 1;
 
 struct Shell {
@@ -68,8 +69,9 @@ impl Shell {
             Event::Hotkey(_) => {}
             Event::WidgetsReady
             | Event::WidgetTimer(_)
-            | Event::WidgetMoved
-            | Event::WidgetZoom(_) => self.widgets_event(event),
+            | Event::WidgetMoved(_)
+            | Event::WidgetZoom(_)
+            | Event::WidgetMenu { .. } => self.widgets_event(event),
             Event::TrayChanged | Event::TrayPanel(_) => {
                 if let Some(panel) = &mut self.tray_panel {
                     panel.handle(event);
@@ -160,10 +162,19 @@ impl Shell {
         let Some(change) = self.widgets.as_mut().and_then(|w| w.handle(event)) else {
             return;
         };
+        if let widgets::Change::Menu { x, y } = change {
+            self.widget_menu(x, y);
+            return;
+        }
         self.reload();
-        match change {
-            widgets::Change::Moved(position) => self.config.widgets.position = Some(position),
-            widgets::Change::Zoomed(scale) => self.config.widgets.scale = scale,
+        match &change {
+            widgets::Change::Moved(positions) => {
+                for &(kind, position) in positions {
+                    widgets::store_position(&mut self.config.widgets, kind, position);
+                }
+            }
+            widgets::Change::Zoomed(scale) => self.config.widgets.scale = *scale,
+            widgets::Change::Menu { .. } => {}
         }
         if let Err(e) = self.config.save(&self.config_path) {
             log::error!("failed to save config: {e}");
@@ -172,6 +183,37 @@ impl Shell {
             if let Some(widgets) = &mut self.widgets {
                 widgets.apply_config(&self.config);
             }
+        }
+    }
+
+    fn widget_menu(&mut self, x: i32, y: i32) {
+        let items = [
+            MenuItem::Action {
+                id: MENU_LOCK_WIDGETS,
+                label: "Lock widgets",
+                checked: false,
+            },
+            MenuItem::Separator,
+            MenuItem::Action {
+                id: MENU_SETTINGS,
+                label: "Widget settings",
+                checked: false,
+            },
+        ];
+        match sys::popup_menu(self.window.hwnd(), x, y, &items, None, false) {
+            Ok(Some(MENU_LOCK_WIDGETS)) => {
+                self.reload();
+                self.config.widgets.locked = true;
+                if let Err(e) = self.config.save(&self.config_path) {
+                    log::error!("failed to save config: {e}");
+                }
+                if let Some(widgets) = &mut self.widgets {
+                    widgets.apply_config(&self.config);
+                }
+            }
+            Ok(Some(MENU_SETTINGS)) => open_settings_at(Some("widgets")),
+            Ok(_) => {}
+            Err(e) => log::error!("widget menu failed: {e}"),
         }
     }
 

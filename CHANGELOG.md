@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.2.2
 
+- Each widget is its own window and can be dragged anywhere on its own. Positions are saved per widget, an old saved position moves the calendar and the weather keeps its place next to it.
+- Widgets can be locked with a right click or in settings. Locked widgets let the mouse through to the desktop.
+- Taskbar pins in the dock read their shortcuts and icons directly instead of through the shell, which kept about 8 MB of shell DLLs in Verre.
 - The Wi-Fi, sound and battery panels only load the system services they show instead of all of the Control Centre's.
 
 ## 0.2.1
