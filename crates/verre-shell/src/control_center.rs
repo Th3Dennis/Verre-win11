@@ -228,11 +228,23 @@ struct State {
     battery: Option<sys::Battery>,
 }
 
+fn open_audio() -> Option<sys::Audio> {
+    sys::Audio::new()
+        .inspect_err(|e| log::warn!("audio endpoint unavailable: {e}"))
+        .ok()
+}
+
+fn open_media() -> Option<sys::Media> {
+    sys::Media::open()
+        .inspect_err(|e| log::warn!("media session manager unavailable: {e}"))
+        .ok()
+}
+
 // Everything heavy lives here and is dropped as soon as the panel closes
 struct Panel {
     window: OwnedWindow,
     target: Option<LayeredTarget>,
-    radios: sys::Radios,
+    radios: Option<sys::Radios>,
     media: Option<sys::Media>,
     brightness: Option<sys::Brightness>,
     audio: Option<sys::Audio>,
@@ -331,17 +343,32 @@ impl ControlCenter {
                 return;
             }
         };
-        let media = sys::Media::open()
-            .inspect_err(|e| log::warn!("media session manager unavailable: {e}"))
-            .ok();
-        let brightness = self.config.brightness.then(sys::Brightness::open).flatten();
-        let audio = sys::Audio::new()
-            .inspect_err(|e| log::warn!("audio endpoint unavailable: {e}"))
-            .ok();
+        // Each backend loads its own system DLLs and threads, so a status panel opens only the one it shows
+        let config = &self.config;
+        let mut audio = None;
+        let full = match self.only {
+            None => true,
+            Some(Status::Network) => false,
+            Some(Status::Battery) => sys::battery().is_none(),
+            Some(Status::Sound) => {
+                audio = open_audio();
+                audio.as_ref().and_then(sys::Audio::volume).is_none()
+            }
+        };
+        if full && config.volume && audio.is_none() {
+            audio = open_audio();
+        }
+        let connectivity = full && (config.wifi || config.bluetooth);
+        let network = connectivity || self.only == Some(Status::Network);
+        let radios = network.then(sys::Radios::open);
+        let media = (full && config.now_playing).then(open_media).flatten();
+        let brightness = (full && config.brightness)
+            .then(sys::Brightness::open)
+            .flatten();
         let mut panel = Panel {
             window,
             target: None,
-            radios: sys::Radios::open(),
+            radios,
             media,
             brightness,
             audio,
@@ -464,14 +491,14 @@ impl ControlCenter {
         let state = &panel.state;
         match target {
             Target::Wifi => match state.wifi {
-                Some(on) => panel.radios.set_wifi(!on),
+                Some(on) => panel.radios.iter().for_each(|r| r.set_wifi(!on)),
                 None => {
                     sys::shell_open("ms-settings:network-wifi");
                     return true;
                 }
             },
             Target::Bluetooth => match state.bluetooth {
-                Some(on) => panel.radios.set_bluetooth(!on),
+                Some(on) => panel.radios.iter().for_each(|r| r.set_bluetooth(!on)),
                 None => {
                     sys::shell_open("ms-settings:bluetooth");
                     return true;
@@ -653,9 +680,12 @@ impl ControlCenter {
 impl Panel {
     fn refresh(&mut self, output_device: bool) {
         let state = &mut self.state;
-        state.wifi = self.radios.wifi();
-        state.network = sys::network_name().filter(|_| state.wifi != Some(false));
-        state.bluetooth = self.radios.bluetooth();
+        let radios = self.radios.as_ref();
+        state.wifi = radios.and_then(sys::Radios::wifi);
+        state.network = radios
+            .filter(|_| state.wifi != Some(false))
+            .and_then(|_| sys::network_name());
+        state.bluetooth = radios.and_then(sys::Radios::bluetooth);
         state.dark = !theme::system_uses_light_theme();
         state.volume = self.audio.as_ref().and_then(sys::Audio::volume);
         state.device = output_device

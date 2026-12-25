@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The Wi-Fi, sound and battery panels only load the system services they show instead of all of the Control Centre's.
+
 ## 0.2.1
 
 - Fixed clicks on Verre's tray icon doing nothing while the skin is off. Explorer sends the click instead of posting it, and the message loop only noticed it with the next posted message.
