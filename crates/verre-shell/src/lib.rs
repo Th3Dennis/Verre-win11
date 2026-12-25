@@ -98,7 +98,6 @@ impl Shell {
                     host.raise();
                 }
             }
-            Event::TrayOpen => open_settings(),
             Event::TrayMenu { x, y } => self.tray_menu(x, y),
             event => {
                 let owner = self.window.hwnd();

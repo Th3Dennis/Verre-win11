@@ -9,6 +9,7 @@ use windows::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESU
 use windows::Win32::Graphics::Gdi::ValidateRect;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::POWERBROADCAST_SETTING;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, GetSystemMetricsForDpi, SetProcessDpiAwarenessContext,
@@ -22,14 +23,14 @@ use windows::Win32::UI::WindowsAndMessaging::MSGFLT_ALLOW;
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     FindWindowW, GetMessageW, IsIconic, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, ShowWindow,
-    TranslateMessage, HTCLIENT, IDC_ARROW, MA_NOACTIVATE, MSG, PBT_POWERSETTINGCHANGE, SM_CXSMICON,
-    SW_HIDE, SW_RESTORE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP,
+    PostThreadMessageW, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetTimer,
+    ShowWindow, TranslateMessage, HTCLIENT, IDC_ARROW, MA_NOACTIVATE, MSG, PBT_POWERSETTINGCHANGE,
+    SM_CXSMICON, SW_HIDE, SW_RESTORE, SW_SHOW, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP,
     WM_CAPTURECHANGED, WM_CLOSE, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION,
     WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE,
-    WM_TIMECHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    WM_NCCALCSIZE, WM_NCHITTEST, WM_NULL, WM_PAINT, WM_POWERBROADCAST, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, SetWindowPos, HTCAPTION, HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
@@ -71,7 +72,6 @@ pub enum Event {
     Ipc(Message),
     TaskbarCreated,
     TaskbarShown,
-    TrayOpen,
     TrayMenu {
         x: i32,
         y: i32,
@@ -130,13 +130,20 @@ thread_local! {
     static EVENTS: RefCell<VecDeque<Event>> = RefCell::default();
 }
 
+// Sent messages (tray, AppBar, setting changes) run inside GetMessageW without ending it,
+// so the first queued event also posts a message that makes the loop drain the queue
 pub fn push_event(event: Event) {
-    EVENTS.with_borrow_mut(|events| {
+    let first = EVENTS.with_borrow_mut(|events| {
         if events.contains(&event) {
-            return;
+            return false;
         }
         events.push_back(event);
+        events.len() == 1
     });
+    if first {
+        // SAFETY: posts a message without parameters to the calling thread's own queue.
+        let _ = unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_NULL, WPARAM(0), LPARAM(0)) };
+    }
 }
 
 fn register(name: &str) -> u32 {
@@ -157,23 +164,26 @@ fn split_point(value: usize) -> (i32, i32) {
     (x.into(), y.into())
 }
 
+// Left and right click both open the menu, returns where.
+// NOTIFYICON_VERSION_4 sends the anchor point in wparam and the icon id above the event in lparam.
+// Hosts that ignore NIM_SETVERSION send the icon id in wparam and a plain mouse message in lparam.
+fn tray_menu_point(wparam: usize, lparam: usize) -> Option<(i32, i32)> {
+    let version_4 = (lparam >> 16) & 0xffff == TRAY_ICON_ID;
+    match (lparam & 0xffff) as u32 {
+        NIN_SELECT | NIN_KEYSELECT | WM_CONTEXTMENU if version_4 => Some(split_point(wparam)),
+        WM_LBUTTONUP | WM_RBUTTONUP if !version_4 && wparam == TRAY_ICON_ID => {
+            Some(super::cursor_point())
+        }
+        _ => None,
+    }
+}
+
 fn translate_main(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Event> {
     match msg {
-        // NOTIFYICON_VERSION_4 puts the event in the low word of lparam and the anchor point in wparam
-        // Older hosts ignore NIM_SETVERSION and send plain mouse messages, so take those too
-        TRAY_CALLBACK => match (lparam.0 & 0xffff) as u32 {
-            NIN_SELECT | NIN_KEYSELECT => Some(Event::TrayOpen),
-            WM_LBUTTONUP if wparam.0 == TRAY_ICON_ID => Some(Event::TrayOpen),
-            WM_CONTEXTMENU => {
-                let (x, y) = split_point(wparam.0);
-                Some(Event::TrayMenu { x, y })
-            }
-            WM_RBUTTONUP if wparam.0 == TRAY_ICON_ID => {
-                let (x, y) = super::cursor_point();
-                Some(Event::TrayMenu { x, y })
-            }
-            _ => None,
-        },
+        TRAY_CALLBACK => {
+            let (x, y) = tray_menu_point(wparam.0, lparam.0 as usize)?;
+            Some(Event::TrayMenu { x, y })
+        }
         NETWORK_CHANGED => Some(Event::NetworkChanged),
         VOLUME_CHANGED => Some(Event::VolumeChanged),
         AUDIO_DEVICE_CHANGED => Some(Event::AudioDeviceChanged),
@@ -692,5 +702,52 @@ pub fn focus_window(title: &str) -> bool {
             let _ = ShowWindow(hwnd, SW_RESTORE);
         }
         SetForegroundWindow(hwnd).as_bool()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    use windows::Win32::UI::WindowsAndMessaging::SendNotifyMessageW;
+
+    use super::*;
+
+    // Explorer sends the tray callback instead of posting it, and a sent message alone never ends GetMessageW
+    #[test]
+    fn sent_callback_wakes_the_pump() {
+        let (handle, window) = mpsc::channel();
+        let (done, result) = mpsc::channel();
+        thread::spawn(move || {
+            let window = MessageWindow::create("VerreTestPump").unwrap();
+            handle.send(window.hwnd().0 as isize).unwrap();
+            pump();
+            done.send(next_event()).unwrap();
+        });
+        let hwnd = HWND(window.recv().unwrap() as *mut _);
+        let lparam = LPARAM(((TRAY_ICON_ID << 16) | WM_CONTEXTMENU as usize) as isize);
+        // SAFETY: sends plain integers to the test window of the other thread.
+        unsafe { SendNotifyMessageW(hwnd, TRAY_CALLBACK, WPARAM(0), lparam) }.unwrap();
+        let event = result.recv_timeout(Duration::from_secs(5));
+        assert_eq!(event, Ok(Some(Event::TrayMenu { x: 0, y: 0 })));
+    }
+
+    #[test]
+    fn tray_clicks_open_the_menu() {
+        let point = (200 << 16) | 100;
+        let v4 = |event: u32| tray_menu_point(point, (TRAY_ICON_ID << 16) | event as usize);
+        for event in [NIN_SELECT, NIN_KEYSELECT, WM_CONTEXTMENU] {
+            assert_eq!(v4(event), Some((100, 200)));
+        }
+        // Sent along with the events above, must not open a second menu
+        for event in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONUP] {
+            assert_eq!(v4(event), None);
+        }
+        let legacy = |event: u32| tray_menu_point(TRAY_ICON_ID, event as usize);
+        assert!(legacy(WM_LBUTTONUP).is_some());
+        assert!(legacy(WM_RBUTTONUP).is_some());
+        assert!(legacy(WM_MOUSEMOVE).is_none());
     }
 }
