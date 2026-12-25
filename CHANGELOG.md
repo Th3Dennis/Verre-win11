@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.3
+
+- Switching "Hide automatically" on gives the top edge back to windows on every display, switching it off reserves it again. With the tray icons in the menu bar the change never reached Explorer, so the old gap stayed until a restart.
+- Less memory: apps without an icon in their exe, mostly Store apps, get it from a short lived helper. One such app in the dock used to load about 10 MB of shell DLLs into Verre for good.
+- The File Explorer pin resolves to explorer.exe directly.
+
 ## 0.2.2
 
 - Each widget is its own window and can be dragged anywhere on its own. Positions are saved per widget, an old saved position moves the calendar and the weather keeps its place next to it.

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, SIZE, WPARAM};
@@ -33,6 +34,7 @@ use verre_core::shortcut;
 
 use super::system::{key, process_path, read_wide};
 use super::window::notify_windows_changed;
+use crate::widgets::Frame;
 
 const IGNORED_CLASSES: [&str; 5] = [
     "Progman",
@@ -253,10 +255,18 @@ fn has_extension(path: &Path, extensions: &[&str]) -> bool {
 
 pub fn shortcut_target(path: &Path) -> Option<PathBuf> {
     let parsed = read_shortcut(path)
-        .and_then(|s| s.target)
+        .and_then(|link| link.target.clone().or_else(|| explorer_target(&link)))
         .map(|t| expanded(&t))
         .filter(|t| t.exists());
     parsed.or_else(|| com_shortcut_target(path))
+}
+
+// The File Explorer pin only names a shell folder. COM finds no path for it either, but loads the shell DLLs trying
+fn explorer_target(link: &shortcut::Shortcut) -> Option<String> {
+    let icon = link.icon.as_ref().filter(|_| link.icon_index == 0)?;
+    icon.to_ascii_lowercase()
+        .ends_with(r"\explorer.exe")
+        .then(|| icon.clone())
 }
 
 fn com_shortcut_target(path: &Path) -> Option<PathBuf> {
@@ -393,7 +403,8 @@ fn exe_icon(path: &Path, index: i32, size: u32) -> Option<Icon> {
     }
 }
 
-fn shell_icon(path: &Path, size: u32) -> Option<Icon> {
+// Loads about 8 MB of shell DLLs that never leave the process again, so only the `verre --icon` helper calls this
+pub fn shell_icon(path: &Path, size: u32) -> Option<Icon> {
     let size = size as i32;
     // SAFETY: COM is initialised on this thread, the returned bitmap is consumed by bitmap_pixels.
     unsafe {
@@ -405,6 +416,23 @@ fn shell_icon(path: &Path, size: u32) -> Option<Icon> {
             .ok()?;
         bitmap_pixels(bitmap)
     }
+}
+
+// Store apps and a few others carry no icon in their exe, Windows has to be asked for those
+fn helper_icon(path: &Path, size: u32) -> Option<Icon> {
+    let out = Command::new(std::env::current_exe().ok()?)
+        .arg("--icon")
+        .arg(path)
+        .arg(size.to_string())
+        .output()
+        .inspect_err(|e| log::warn!("icon helper did not start: {e}"))
+        .ok()?;
+    let frame = Frame::decode(&out.stdout)?;
+    Some(Icon {
+        bgra: frame.pixels,
+        width: frame.width,
+        height: frame.height,
+    })
 }
 
 // Icons of shortcuts come from their target or icon file when that is an exe, dll or ico, as the shell would show
@@ -428,7 +456,7 @@ pub fn icon(path: &Path, size: u32) -> Option<Icon> {
     } else {
         None
     };
-    own.or_else(|| shell_icon(path, size))
+    own.or_else(|| helper_icon(path, size))
 }
 
 unsafe extern "system" fn windows_callback(
@@ -509,5 +537,20 @@ mod tests {
         let mut premultiplied = vec![100, 50, 25, 128];
         fix_alpha(&mut premultiplied);
         assert_eq!(premultiplied, vec![100, 50, 25, 128]);
+    }
+
+    #[test]
+    fn explorer_pin_resolves_without_com() {
+        let mut link = shortcut::Shortcut {
+            target: None,
+            icon: Some(r"%windir%\explorer.exe".into()),
+            icon_index: 0,
+        };
+        assert_eq!(explorer_target(&link), link.icon);
+        link.icon_index = 5;
+        assert_eq!(explorer_target(&link), None);
+        link.icon = Some(r"C:\Apps\zed.exe".into());
+        link.icon_index = 0;
+        assert_eq!(explorer_target(&link), None);
     }
 }

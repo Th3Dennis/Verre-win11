@@ -1,17 +1,18 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use windows::core::{w, Result, GUID, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Shell::{SHAppBarMessage, APPBARDATA};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW,
     GetWindowThreadProcessId, IsWindow, PostMessageW, RegisterClassExW, RegisterWindowMessageW,
-    SendMessageTimeoutW, SendNotifyMessageW, SetWindowPos, HICON, HWND_BROADCAST, HWND_TOPMOST,
-    SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WINDOWPOS, WM_ACTIVATEAPP,
-    WM_COMMAND, WM_CONTEXTMENU, WM_COPYDATA, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_USER, WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_CHILD, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    SendMessageTimeoutW, SendNotifyMessageW, SetWindowPos, HICON, HWND_BOTTOM, HWND_BROADCAST,
+    HWND_TOPMOST, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WINDOWPOS,
+    WM_ACTIVATEAPP, WM_COMMAND, WM_CONTEXTMENU, WM_COPYDATA, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER, WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_CHILD,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use super::apps::{icon_pixels, Icon};
@@ -150,6 +151,7 @@ impl TrayIcon {
 
 thread_local! {
     static ICONS: RefCell<Vec<TrayIcon>> = RefCell::default();
+    static HOST: Cell<Option<HWND>> = const { Cell::new(None) };
 }
 
 pub fn tray_icons() -> Vec<TrayIcon> {
@@ -331,6 +333,7 @@ impl TrayHost {
             hwnd
         };
         let host = Self { hwnd };
+        HOST.set(Some(hwnd));
         host.raise();
         broadcast_taskbar_created();
         log::info!("tray host started");
@@ -339,23 +342,34 @@ impl TrayHost {
 
     // Explorer raises its own taskbar now and then; ours has to stay first in z order
     pub fn raise(&self) {
-        // SAFETY: changes only the z order of our own hidden window.
-        let _ = unsafe {
-            SetWindowPos(
-                self.hwnd,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
-            )
-        };
+        set_order(self.hwnd, HWND_TOPMOST);
     }
+}
+
+fn set_order(hwnd: HWND, after: HWND) {
+    let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+    // SAFETY: changes only the z order of our own hidden window.
+    let _ = unsafe { SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, flags) };
+}
+
+// Passing AppBar messages on works for other programs, but our own ABM_SETPOS has no effect that way.
+// So the host steps behind Explorer's taskbar while we talk to it about our own bars.
+pub fn appbar_message(message: u32, data: &mut APPBARDATA) -> usize {
+    let host = HOST.get();
+    if let Some(host) = host {
+        set_order(host, HWND_BOTTOM);
+    }
+    // SAFETY: data is a valid APPBARDATA for the whole call.
+    let result = unsafe { SHAppBarMessage(message, data) };
+    if let Some(host) = host {
+        set_order(host, HWND_TOPMOST);
+    }
+    result
 }
 
 impl Drop for TrayHost {
     fn drop(&mut self) {
+        HOST.set(None);
         // SAFETY: destroys our own window, its child goes with it.
         let _ = unsafe { DestroyWindow(self.hwnd) };
         ICONS.with_borrow_mut(Vec::clear);
