@@ -33,6 +33,8 @@ jobs:
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "version=$version" >> $env:GITHUB_OUTPUT
           "publish=$(-not $exists)" >> $env:GITHUB_OUTPUT
+          # pwsh ends the step with the exit code of gh when the release is missing
+          exit 0
       - uses: dtolnay/rust-toolchain@stable
         if: steps.version.outputs.publish == 'True'
       - name: Build
