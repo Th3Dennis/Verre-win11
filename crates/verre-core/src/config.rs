@@ -64,12 +64,15 @@ impl Default for General {
 pub struct MenuBar {
     pub enabled: bool,
     pub all_displays: bool,
+    pub auto_hide: bool,
     pub height: u32,
     pub transparent: bool,
     pub show_wifi: bool,
     pub show_battery: bool,
     pub show_volume: bool,
     pub show_control_center: bool,
+    pub show_tray: bool,
+    pub status_menus: bool,
     pub show_clock: bool,
     pub clock_24h: bool,
     pub show_weekday: bool,
@@ -81,12 +84,15 @@ impl Default for MenuBar {
         Self {
             enabled: true,
             all_displays: true,
+            auto_hide: false,
             height: 28,
             transparent: true,
             show_wifi: true,
             show_battery: true,
             show_volume: true,
             show_control_center: true,
+            show_tray: true,
+            status_menus: true,
             show_clock: true,
             clock_24h: true,
             show_weekday: true,
@@ -125,6 +131,7 @@ pub struct Dock {
     pub magnification_strength: f32,
     pub auto_hide: bool,
     pub display: DockDisplay,
+    pub taskbar_pins: bool,
     pub foreground_click: ClickAction,
     pub pinned: Vec<PinnedApp>,
 }
@@ -138,6 +145,7 @@ impl Default for Dock {
             magnification_strength: 1.5,
             auto_hide: true,
             display: DockDisplay::Primary,
+            taskbar_pins: true,
             foreground_click: ClickAction::Minimize,
             pinned: [
                 r"%WINDIR%\explorer.exe",
@@ -204,6 +212,9 @@ pub struct Widgets {
     pub latitude: f64,
     pub longitude: f64,
     pub fahrenheit: bool,
+    pub scale: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<[i32; 2]>,
 }
 
 impl Default for Widgets {
@@ -216,6 +227,8 @@ impl Default for Widgets {
             latitude: 0.0,
             longitude: 0.0,
             fahrenheit: false,
+            scale: 1.0,
+            position: None,
         }
     }
 }

@@ -3,6 +3,7 @@ mod dock;
 mod menubar;
 mod sys;
 mod taskbar;
+mod tray_panel;
 pub mod weather;
 mod widgets;
 
@@ -14,12 +15,15 @@ use control_center::ControlCenter;
 use dock::Dock;
 use menubar::MenuBar;
 use sys::{Event, MenuItem};
+use tray_panel::TrayPanel;
 use verre_core::config::Config;
 use verre_core::hotkey;
 use verre_core::ipc::{self, Message};
 use widgets::Widgets;
 
 pub use sys::SingleInstance;
+
+pub const WIDGET_ZOOM: std::ops::RangeInclusive<f32> = widgets::MIN_ZOOM..=widgets::MAX_ZOOM;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ShellError {
@@ -40,6 +44,8 @@ struct Shell {
     dock: Option<Dock>,
     control_center: Option<ControlCenter>,
     widgets: Option<Widgets>,
+    tray_host: Option<sys::TrayHost>,
+    tray_panel: Option<TrayPanel>,
     hotkey: Option<(String, Option<sys::HotkeyRegistration>)>,
     taskbar: taskbar::Taskbar,
     tray: sys::Tray,
@@ -60,9 +66,13 @@ impl Shell {
                 self.toggle_control_center()
             }
             Event::Hotkey(_) => {}
-            Event::WidgetsReady | Event::WidgetTimer(_) => {
-                if let Some(widgets) = &mut self.widgets {
-                    widgets.handle(event);
+            Event::WidgetsReady
+            | Event::WidgetTimer(_)
+            | Event::WidgetMoved
+            | Event::WidgetZoom(_) => self.widgets_event(event),
+            Event::TrayChanged | Event::TrayPanel(_) => {
+                if let Some(panel) = &mut self.tray_panel {
+                    panel.handle(event);
                 }
             }
             Event::Panel(_) | Event::ControlsChanged => {
@@ -79,9 +89,15 @@ impl Shell {
                 // AppBar registrations die with Explorer, so register both bars again
                 self.bar = None;
                 self.dock = None;
+                self.tray_host = None;
                 self.apply();
             }
-            Event::TaskbarShown => self.taskbar.hide_again(),
+            Event::TaskbarShown => {
+                self.taskbar.hide_again();
+                if let Some(host) = &self.tray_host {
+                    host.raise();
+                }
+            }
             Event::TrayOpen => open_settings(),
             Event::TrayMenu { x, y } => self.tray_menu(x, y),
             event => {
@@ -100,6 +116,17 @@ impl Shell {
                     match action {
                         Some(menubar::Action::OpenSettings) => open_settings(),
                         Some(menubar::Action::ControlCenter) => self.toggle_control_center(),
+                        Some(menubar::Action::Status(status, anchor)) => {
+                            match &mut self.control_center {
+                                Some(center) => center.toggle_status(status, anchor),
+                                None => self.toggle_control_center(),
+                            }
+                        }
+                        Some(menubar::Action::Tray(anchor)) => {
+                            if let Some(panel) = &mut self.tray_panel {
+                                panel.toggle(anchor);
+                            }
+                        }
                         None => {}
                     }
                 }
@@ -117,9 +144,34 @@ impl Shell {
                 if let Some(center) = &mut self.control_center {
                     center.handle(event);
                 }
-                if let Some(widgets) = &mut self.widgets {
-                    widgets.handle(event);
+                self.widgets_event(event);
+                if let Some(panel) = &mut self.tray_panel {
+                    panel.handle(event);
                 }
+                if event == Event::Foreground {
+                    if let Some(host) = &self.tray_host {
+                        host.raise();
+                    }
+                }
+            }
+        }
+    }
+
+    fn widgets_event(&mut self, event: Event) {
+        let Some(change) = self.widgets.as_mut().and_then(|w| w.handle(event)) else {
+            return;
+        };
+        self.reload();
+        match change {
+            widgets::Change::Moved(position) => self.config.widgets.position = Some(position),
+            widgets::Change::Zoomed(scale) => self.config.widgets.scale = scale,
+        }
+        if let Err(e) = self.config.save(&self.config_path) {
+            log::error!("failed to save config: {e}");
+        }
+        if matches!(change, widgets::Change::Zoomed(_)) {
+            if let Some(widgets) = &mut self.widgets {
+                widgets.apply_config(&self.config);
             }
         }
     }
@@ -165,6 +217,7 @@ impl Shell {
     fn save_pinned(&mut self, pinned: Vec<verre_core::config::PinnedApp>) {
         self.reload();
         self.config.dock.pinned = pinned;
+        self.config.dock.taskbar_pins = false;
         if let Err(e) = self.config.save(&self.config_path) {
             log::error!("failed to save config: {e}");
         }
@@ -214,6 +267,31 @@ impl Shell {
             }
         } else if self.bar.take().is_some() {
             log::info!("menu bar hidden");
+        }
+
+        let tray = enabled && self.config.menubar.enabled && self.config.menubar.show_tray;
+        if tray && self.tray_host.is_none() {
+            match sys::TrayHost::start() {
+                Ok(host) => {
+                    self.tray_host = Some(host);
+                    // Our own icon goes through the new host too
+                    self.tray.show();
+                }
+                Err(e) => log::error!("tray host failed: {e}"),
+            }
+        } else if !tray {
+            self.tray_host = None;
+        }
+        if tray {
+            let result = match &mut self.tray_panel {
+                Some(panel) => panel.apply_config(&self.config),
+                None => TrayPanel::new(&self.config).map(|p| self.tray_panel = Some(p)),
+            };
+            if let Err(e) = result {
+                log::error!("tray panel failed: {e}");
+            }
+        } else {
+            self.tray_panel = None;
         }
 
         if enabled && self.config.control_center.enabled {
@@ -355,6 +433,8 @@ pub fn run(config_path: &Path, config: Config) -> Result<(), ShellError> {
         dock: None,
         control_center: None,
         widgets: None,
+        tray_host: None,
+        tray_panel: None,
         hotkey: None,
         taskbar: taskbar::Taskbar::default(),
         tray,

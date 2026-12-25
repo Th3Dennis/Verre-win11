@@ -166,13 +166,15 @@ pub fn render_frame(config: &Config) -> Result<Option<Frame>, ShellError> {
     } else {
         Forecast::Unset
     };
+    sys::set_dpi_aware();
     let monitor = sys::primary_monitor();
-    let scale = monitor.dpi as f32 / 96.0;
+    let dpi = monitor.dpi as f32 * zoom(widgets.scale);
+    let scale = dpi / 96.0;
     let width = kinds.len() as f32 * SIZE + (kinds.len() - 1) as f32 * GAP;
     let size = ((width * scale).ceil() as u32, (SIZE * scale).ceil() as u32);
     let factory = Factory::shared()?;
     let fonts = Fonts::new(&factory, config.appearance.font_scale)?;
-    let target = factory.layered(size.0, size.1, monitor.dpi as f32)?;
+    let target = factory.layered(size.0, size.1, dpi)?;
     let palette = Palette::new(config.appearance.tint_opacity);
     let first_day = sys::first_day_of_week();
     let drawn = target.draw(&factory, |canvas| {
@@ -205,6 +207,23 @@ pub fn render_frame(config: &Config) -> Result<Option<Frame>, ShellError> {
 }
 
 type Inbox = Arc<Mutex<Option<Option<Frame>>>>;
+
+pub const MIN_ZOOM: f32 = 0.6;
+pub const MAX_ZOOM: f32 = 2.5;
+
+pub fn zoom(scale: f32) -> f32 {
+    if scale.is_finite() {
+        scale.clamp(MIN_ZOOM, MAX_ZOOM)
+    } else {
+        1.0
+    }
+}
+
+// Moving or zooming the widgets ends up in the config so it survives a restart
+pub enum Change {
+    Moved([i32; 2]),
+    Zoomed(f32),
+}
 
 // The shell side only positions the window and shows pixels a helper process drew, so text rendering
 // and the HTTP stack never load into the long running shell
@@ -248,8 +267,29 @@ impl Widgets {
         self.refresh();
     }
 
-    pub fn handle(&mut self, event: Event) {
+    pub fn handle(&mut self, event: Event) -> Option<Change> {
         match event {
+            Event::WidgetMoved => {
+                let monitor = sys::primary_monitor();
+                let scale = monitor.dpi as f32 / 96.0;
+                let (x, y) = self.window.position();
+                let position = [
+                    ((x - monitor.left) as f32 / scale).round() as i32,
+                    ((y - monitor.top) as f32 / scale).round() as i32,
+                ];
+                self.config.position = Some(position);
+                log::info!("widgets moved to {}, {}", position[0], position[1]);
+                return Some(Change::Moved(position));
+            }
+            Event::WidgetZoom(bigger) => {
+                let step = if bigger { 0.1 } else { -0.1 };
+                let next = zoom(((zoom(self.config.scale) + step) * 10.0).round() / 10.0);
+                if next == zoom(self.config.scale) {
+                    return None;
+                }
+                self.config.scale = next;
+                return Some(Change::Zoomed(next));
+            }
             Event::WidgetTimer(MIDNIGHT_TIMER) => {
                 self.schedule_midnight();
                 self.refresh();
@@ -260,6 +300,7 @@ impl Widgets {
             Event::DisplayChanged | Event::ThemeChanged => self.refresh(),
             _ => {}
         }
+        None
     }
 
     fn schedule_midnight(&self) {
@@ -353,8 +394,14 @@ impl Widgets {
     fn show(&mut self, frame: &Frame) {
         let monitor = sys::primary_monitor();
         let scale = monitor.dpi as f32 / 96.0;
-        let x = monitor.left + (MARGIN * scale).round() as i32;
-        let y = monitor.top + ((self.bar_height + MARGIN) * scale).round() as i32;
+        let [left, top] = self
+            .config
+            .position
+            .unwrap_or([MARGIN as i32, (self.bar_height + MARGIN) as i32]);
+        let x = (monitor.left + (left as f32 * scale).round() as i32)
+            .clamp(monitor.left, monitor.right - frame.width as i32);
+        let y = (monitor.top + (top as f32 * scale).round() as i32)
+            .clamp(monitor.top, monitor.bottom - frame.height as i32);
         let shown = Surface::from_pixels(frame.width, frame.height, &frame.pixels)
             .and_then(|surface| surface.present(self.window.hwnd(), x, y, 1.0));
         match shown {

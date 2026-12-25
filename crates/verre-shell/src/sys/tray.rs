@@ -8,7 +8,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconFromResourceEx, DestroyIcon, LR_DEFAULTCOLOR,
 };
 
-use super::window::TRAY_CALLBACK;
+use super::window::{TRAY_CALLBACK, TRAY_ICON_ID};
 
 pub struct Tray {
     data: NOTIFYICONDATAW,
@@ -57,7 +57,7 @@ impl Tray {
         let mut data = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
-            uID: 1,
+            uID: TRAY_ICON_ID as u32,
             uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP,
             uCallbackMessage: TRAY_CALLBACK,
             hIcon: icon,

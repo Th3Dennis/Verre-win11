@@ -8,8 +8,8 @@ use windows::Win32::System::Diagnostics::Debug::{
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABM_SETSTATE, APPBARDATA};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetClassNameW, ShowWindow, EVENT_OBJECT_SHOW, OBJID_WINDOW, SW_HIDE, SW_SHOWNA,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    FindWindowExW, GetClassNameW, GetWindowThreadProcessId, ShowWindow, EVENT_OBJECT_SHOW,
+    OBJID_WINDOW, SW_HIDE, SW_SHOWNA, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
 };
 
 use super::window::notify_taskbar_shown;
@@ -42,7 +42,13 @@ fn taskbar_windows() -> Vec<HWND> {
         let mut after = None;
         // SAFETY: class names are static wide strings, handles are only used for ShowWindow.
         while let Ok(hwnd) = unsafe { FindWindowExW(None, after, class, PCWSTR::null()) } {
-            windows.push(hwnd);
+            // Our tray host shares the class name and must stay hidden
+            let mut pid = 0;
+            // SAFETY: pid is a valid out pointer.
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+            if pid != std::process::id() {
+                windows.push(hwnd);
+            }
             after = Some(hwnd);
         }
     }
