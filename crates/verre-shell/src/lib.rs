@@ -519,6 +519,18 @@ pub fn widgets_frame(config: &Config) -> Result<Option<Vec<u8>>, ShellError> {
     widgets::render_frame(config).map(|frame| frame.map(|f| f.encode()))
 }
 
+pub fn shell_icon(path: &Path, size: u32) -> Option<Vec<u8>> {
+    sys::init_com();
+    let icon = sys::shell_icon(path, size)?;
+    let frame = widgets::Frame {
+        width: icon.width,
+        height: icon.height,
+        weather_failed: false,
+        pixels: icon.bgra,
+    };
+    Some(frame.encode())
+}
+
 pub fn find_place(name: &str) -> Option<weather::Place> {
     let body = sys::http_get(&weather::geocode_url(name))
         .inspect_err(|e| log::warn!("city lookup failed: {e}"))

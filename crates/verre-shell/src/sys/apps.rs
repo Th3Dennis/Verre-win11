@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, SIZE, WPARAM};
@@ -33,6 +34,7 @@ use verre_core::shortcut;
 
 use super::system::{key, process_path, read_wide};
 use super::window::notify_windows_changed;
+use crate::widgets::Frame;
 
 const IGNORED_CLASSES: [&str; 5] = [
     "Progman",
@@ -401,7 +403,8 @@ fn exe_icon(path: &Path, index: i32, size: u32) -> Option<Icon> {
     }
 }
 
-fn shell_icon(path: &Path, size: u32) -> Option<Icon> {
+// Loads about 8 MB of shell DLLs that never leave the process again, so only the `verre --icon` helper calls this
+pub fn shell_icon(path: &Path, size: u32) -> Option<Icon> {
     let size = size as i32;
     // SAFETY: COM is initialised on this thread, the returned bitmap is consumed by bitmap_pixels.
     unsafe {
@@ -413,6 +416,23 @@ fn shell_icon(path: &Path, size: u32) -> Option<Icon> {
             .ok()?;
         bitmap_pixels(bitmap)
     }
+}
+
+// Store apps and a few others carry no icon in their exe, Windows has to be asked for those
+fn helper_icon(path: &Path, size: u32) -> Option<Icon> {
+    let out = Command::new(std::env::current_exe().ok()?)
+        .arg("--icon")
+        .arg(path)
+        .arg(size.to_string())
+        .output()
+        .inspect_err(|e| log::warn!("icon helper did not start: {e}"))
+        .ok()?;
+    let frame = Frame::decode(&out.stdout)?;
+    Some(Icon {
+        bgra: frame.pixels,
+        width: frame.width,
+        height: frame.height,
+    })
 }
 
 // Icons of shortcuts come from their target or icon file when that is an exe, dll or ico, as the shell would show
@@ -436,7 +456,7 @@ pub fn icon(path: &Path, size: u32) -> Option<Icon> {
     } else {
         None
     };
-    own.or_else(|| shell_icon(path, size))
+    own.or_else(|| helper_icon(path, size))
 }
 
 unsafe extern "system" fn windows_callback(

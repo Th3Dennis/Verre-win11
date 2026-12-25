@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -19,6 +20,7 @@ enum Mode {
     Quit,
     Uninstall,
     Widgets,
+    Icon(PathBuf, u32),
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode> {
@@ -31,6 +33,11 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode> {
             "--quit" => Mode::Quit,
             "--uninstall" => Mode::Uninstall,
             "--widgets" => Mode::Widgets,
+            "--icon" => {
+                let path = args.next().context("--icon needs a path")?;
+                let size = args.next().and_then(|s| s.parse().ok());
+                Mode::Icon(path.into(), size.context("--icon needs a size")?)
+            }
             other => bail!("unknown argument: {other}"),
         };
         if mode != Mode::Shell {
@@ -43,6 +50,12 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode> {
 
 fn run() -> Result<()> {
     let mode = parse_args(std::env::args().skip(1))?;
+    // Helper for the dock: asks Windows for one icon and writes the pixels to stdout
+    if let Mode::Icon(path, size) = &mode {
+        let icon = verre_shell::shell_icon(path, *size).context("no icon found")?;
+        std::io::stdout().write_all(&icon)?;
+        return Ok(());
+    }
     let config_path = paths::config_file()?;
     let config = Config::load_or_create(&config_path)?;
     // Helper for the shell: draws the desktop widgets and writes the pixels to stdout
@@ -62,7 +75,7 @@ fn run() -> Result<()> {
         Mode::Restore => verre_shell::restore()?,
         Mode::Quit => quit_shell(),
         Mode::Uninstall => uninstall()?,
-        Mode::Widgets => {}
+        Mode::Widgets | Mode::Icon(..) => {}
     }
     Ok(())
 }
@@ -116,6 +129,10 @@ mod tests {
         );
         assert_eq!(parse(&["--restore"]).unwrap(), Mode::Restore);
         assert_eq!(parse(&["--widgets"]).unwrap(), Mode::Widgets);
+        assert_eq!(
+            parse(&["--icon", r"C: b.exe", "96"]).unwrap(),
+            Mode::Icon(r"C: b.exe".into(), 96)
+        );
         assert_eq!(parse(&["--uninstall"]).unwrap(), Mode::Uninstall);
         assert_eq!(parse(&["--quit"]).unwrap(), Mode::Quit);
     }
@@ -123,6 +140,8 @@ mod tests {
     #[test]
     fn rejects_bad_args() {
         assert!(parse(&["--nope"]).is_err());
+        assert!(parse(&["--icon", "a.exe"]).is_err());
+        assert!(parse(&["--icon", "a.exe", "big"]).is_err());
         assert!(parse(&["--settings", "--restore"]).is_err());
         assert!(parse(&["--settings", "dock", "menubar"]).is_err());
         assert!(parse(&["--widgets", "--restore"]).is_err());
