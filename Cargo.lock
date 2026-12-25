@@ -1900,7 +1900,7 @@ dependencies = [
 
 [[package]]
 name = "verre"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "log",
@@ -1911,7 +1911,7 @@ dependencies = [
 
 [[package]]
 name = "verre-core"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "log",
  "serde",
@@ -1922,7 +1922,7 @@ dependencies = [
 
 [[package]]
 name = "verre-render"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "windows",
  "windows-numerics",
@@ -1930,7 +1930,7 @@ dependencies = [
 
 [[package]]
 name = "verre-settings"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "eframe",
  "log",
@@ -1942,7 +1942,7 @@ dependencies = [
 
 [[package]]
 name = "verre-shell"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "log",
  "thiserror 2.0.21",

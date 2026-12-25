@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.3
+
+- With "Hide automatically" on, the menu bar leaves the AppBar list, so windows and maximised windows reach the top edge of every display.
+
 ## 0.2.2
 
 - Each widget is its own window and can be dragged anywhere on its own. Positions are saved per widget, an old saved position moves the calendar and the weather keeps its place next to it.

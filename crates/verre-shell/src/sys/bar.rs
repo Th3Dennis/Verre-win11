@@ -124,8 +124,21 @@ impl BarWindow {
         &self.window
     }
 
-    // Returns the final rect in physical pixels
-    pub fn place(&self, monitor: &Monitor, height: i32) -> RECT {
+    // A zero height AppBar can still keep its old band, so a hiding bar leaves the AppBar list entirely
+    fn set_registered(&mut self, on: bool) {
+        if on == self.registered {
+            return;
+        }
+        let mut data = Self::data(self.window.hwnd());
+        let message = if on { ABM_NEW } else { ABM_REMOVE };
+        // SAFETY: data is a valid APPBARDATA for our own window.
+        let done = unsafe { SHAppBarMessage(message, &mut data) } != 0;
+        self.registered = if on { done } else { false };
+    }
+
+    // Returns the final rect in physical pixels, reserve 0 leaves the work area to the windows
+    pub fn place(&mut self, monitor: &Monitor, height: i32) -> RECT {
+        self.set_registered(height > 0);
         let hwnd = self.window.hwnd();
         let mut data = Self::data(hwnd);
         data.rc = RECT {
