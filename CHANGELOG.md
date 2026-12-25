@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
+
+- Background apps: an arrow in the menu bar opens a glass panel with the notification area icons of other apps. Left and right click work as in the Windows taskbar. Verre listens as the topmost `Shell_TrayWnd` and passes every icon and AppBar message on to Explorer, so nothing is lost when Verre quits.
+- Wi-Fi, sound and battery in the menu bar open a small panel with just their tiles instead of the whole Control Centre.
+- The dock shows the apps pinned to the Windows taskbar, in the same order. Editing the dock by hand switches to its own list.
+- The menu bar can hide and slide in when the mouse touches the top edge.
+- Widgets: fixed their size on high DPI displays (the helper process was not DPI aware and drew at 96 DPI). They can be dragged anywhere and resized with Ctrl and the mouse wheel or in settings.
+- Verre's own tray icon also reacts to clicks when the host sends plain mouse messages.
+- Every new feature has a switch in settings.
+
+## 0.1.0
 
 ### M8: Packaging
 

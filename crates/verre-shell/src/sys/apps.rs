@@ -251,6 +251,7 @@ pub fn shortcut_target(path: &Path) -> Option<PathBuf> {
     (len > 0).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..len])))
 }
 
+#[derive(Clone)]
 pub struct Icon {
     pub bgra: Vec<u8>,
     pub width: u32,
@@ -316,6 +317,22 @@ fn bitmap_pixels(bitmap: HBITMAP) -> Option<Icon> {
             width: width as u32,
             height: height as u32,
         })
+    }
+}
+
+// The icon belongs to the caller and is left alone, only its bitmaps are copied
+pub fn icon_pixels(icon: HICON) -> Option<Icon> {
+    let mut info = ICONINFO::default();
+    // SAFETY: GetIconInfo hands out copies of the bitmaps, which are released here or by bitmap_pixels.
+    unsafe {
+        GetIconInfo(icon, &mut info).ok()?;
+        if !info.hbmMask.is_invalid() {
+            let _ = DeleteObject(info.hbmMask.into());
+        }
+        if info.hbmColor.is_invalid() {
+            return None;
+        }
+        bitmap_pixels(info.hbmColor)
     }
 }
 

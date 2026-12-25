@@ -2,12 +2,12 @@ use std::collections::HashMap;
 use std::f32::consts::PI;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use verre_core::config::{
     Appearance, ClickAction, Config, Dock as DockConfig, DockDisplay, PinnedApp,
 };
-use verre_core::theme;
+use verre_core::{taskbar_pins, theme};
 use verre_render::d2d::{
     Align, Bitmap, Canvas, Color, DrawError, Factory, LayeredTarget, Rect, TextFormat,
 };
@@ -23,6 +23,7 @@ const ANIM_TIMER: usize = 1;
 const HIDE_TIMER: usize = 2;
 const FRAME_MS: u32 = 15;
 const HIDE_DELAY_MS: u32 = 400;
+const PIN_REFRESH: Duration = Duration::from_secs(5);
 const MAGNIFY_SECS: f32 = 0.12;
 const SLIDE_SECS: f32 = 0.2;
 const DRAG_THRESHOLD: f32 = 5.0;
@@ -348,6 +349,7 @@ pub struct Dock {
     names: HashMap<PathBuf, String>,
     shortcuts: HashMap<PathBuf, Option<PathBuf>>,
     config: DockConfig,
+    taskbar_pins: (Option<Instant>, Vec<PinnedApp>),
     appearance: Appearance,
     metrics: Metrics,
     dark: bool,
@@ -397,6 +399,7 @@ impl Dock {
             names: HashMap::new(),
             shortcuts: HashMap::new(),
             config: config.dock.clone(),
+            taskbar_pins: (None, Vec::new()),
             appearance: config.appearance.clone(),
             metrics: Metrics::new(&config.dock),
             dark: theme::is_dark(config.appearance.theme),
@@ -499,7 +502,8 @@ impl Dock {
             name: "Start".into(),
             windows: Vec::new(),
         }];
-        for pinned in self.config.pinned.clone() {
+        self.refresh_taskbar_pins();
+        for pinned in self.pins() {
             items.push(self.pinned_item(&pinned));
         }
         let mut unpinned: Vec<Item> = Vec::new();
@@ -1003,8 +1007,33 @@ impl Dock {
         None
     }
 
+    fn pins(&self) -> Vec<PinnedApp> {
+        if self.config.taskbar_pins {
+            self.taskbar_pins.1.clone()
+        } else {
+            self.config.pinned.clone()
+        }
+    }
+
+    // Window changes drive this, so the shortcut folder is read at most every few seconds and never while idle
+    fn refresh_taskbar_pins(&mut self) {
+        if !self.config.taskbar_pins
+            || self
+                .taskbar_pins
+                .0
+                .is_some_and(|at| at.elapsed() < PIN_REFRESH)
+        {
+            return;
+        }
+        let pins = taskbar_pins::taskbar_pins()
+            .into_iter()
+            .map(|path| PinnedApp { path, args: None })
+            .collect();
+        self.taskbar_pins = (Some(Instant::now()), pins);
+    }
+
     fn pinned_range(&self) -> std::ops::Range<usize> {
-        1..1 + self.config.pinned.len()
+        1..1 + self.pins().len()
     }
 
     fn update_drag(&mut self, x: f32, y: f32) {
@@ -1052,10 +1081,12 @@ impl Dock {
             .collect()
     }
 
+    // Editing the dock by hand ends the sync with the taskbar, keeping what is shown
     fn save_pinned(&mut self, pinned: Vec<PinnedApp>) -> Option<Action> {
-        if pinned == self.config.pinned {
+        if pinned == self.pins() {
             return None;
         }
+        self.config.taskbar_pins = false;
         self.config.pinned = pinned.clone();
         if self.rebuild() {
             self.place();
@@ -1186,7 +1217,7 @@ impl Dock {
                 }
             }
             MENU_PIN => {
-                let mut list = self.config.pinned.clone();
+                let mut list = self.pins();
                 match pinned {
                     Some(pinned) => list.retain(|p| p != pinned),
                     None => list.push(PinnedApp {

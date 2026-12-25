@@ -11,6 +11,7 @@ use verre_render::d2d::{
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Shell::{ABN_FULLSCREENAPP, ABN_POSCHANGED};
 
+use crate::control_center::Status;
 use crate::sys::{self, Event, MenuItem, Monitor, Network};
 use crate::ShellError;
 
@@ -21,6 +22,7 @@ const TEXT_SIZE: f32 = 13.0;
 const ICON_SIZE: f32 = 14.0;
 const ITEM_PADDING: f32 = 8.0;
 const ICON_WIDTH: f32 = 30.0;
+const HIDE_DELAY_MS: u32 = 600;
 
 const MENU_ABOUT: u32 = 1;
 const MENU_SETTINGS: u32 = 2;
@@ -38,6 +40,7 @@ enum Item {
     Battery,
     Volume,
     ControlCenter,
+    Tray,
     Clock,
 }
 
@@ -45,6 +48,8 @@ enum Item {
 pub enum Action {
     OpenSettings,
     ControlCenter,
+    Status(Status, i32),
+    Tray(i32),
 }
 
 struct Fonts {
@@ -182,6 +187,7 @@ struct Screen {
     size: (u32, u32),
     origin: (i32, i32),
     target: Option<LayeredTarget>,
+    strip: Option<LayeredTarget>,
     hits: Vec<(Item, Rect)>,
 }
 
@@ -193,6 +199,7 @@ impl Screen {
             size: (0, 0),
             origin: (0, 0),
             target: None,
+            strip: None,
             hits: Vec::new(),
         }
     }
@@ -205,15 +212,21 @@ impl Screen {
         self.window.window().hwnd().0 as isize
     }
 
-    fn place(&mut self, monitor: Monitor, height: f32) {
+    // A hiding bar reserves no space and is shown over the windows
+    fn place(&mut self, monitor: Monitor, height: f32, reserve: bool) {
         self.monitor = monitor;
+        let pixels = (height * self.scale()).round() as i32;
         let rc = self
             .window
-            .place(&monitor, (height * self.scale()).round() as i32);
-        self.size = (
-            (rc.right - rc.left).max(1) as u32,
-            (rc.bottom - rc.top).max(1) as u32,
-        );
+            .place(&monitor, if reserve { pixels } else { 0 });
+        self.size = ((rc.right - rc.left).max(1) as u32, pixels.max(1) as u32);
+        if self
+            .strip
+            .as_ref()
+            .is_some_and(|t| t.size().0 != self.size.0)
+        {
+            self.strip = None;
+        }
         self.origin = (rc.left, rc.top);
         if self.target.as_ref().is_some_and(|t| t.size() != self.size) {
             self.target = None;
@@ -232,6 +245,7 @@ pub struct MenuBar {
     config: MenuBarConfig,
     appearance: Appearance,
     dark: bool,
+    revealed: bool,
     app_name: String,
     clock: String,
     network: Network,
@@ -263,6 +277,7 @@ impl MenuBar {
             config: config.menubar.clone(),
             appearance: config.appearance.clone(),
             dark: theme::is_dark(config.appearance.theme),
+            revealed: false,
             app_name: String::new(),
             clock: String::new(),
             network: sys::network(),
@@ -281,7 +296,8 @@ impl MenuBar {
             self.fonts = Fonts::new(&self.factory, config.appearance.font_scale)?;
         }
         let height_changed = config.menubar.height != self.config.height
-            || config.menubar.all_displays != self.config.all_displays;
+            || config.menubar.all_displays != self.config.all_displays
+            || config.menubar.auto_hide != self.config.auto_hide;
         self.config = config.menubar.clone();
         self.appearance = config.appearance.clone();
         self.dark = theme::is_dark(self.appearance.theme);
@@ -313,8 +329,9 @@ impl MenuBar {
             log::info!("menu bar on {} displays", self.screens.len());
         }
         let height = self.config.height.max(16) as f32;
+        let reserve = !self.config.auto_hide;
         for (screen, monitor) in self.screens.iter_mut().zip(monitors) {
-            screen.place(monitor, height);
+            screen.place(monitor, height, reserve);
         }
         self.paint();
     }
@@ -383,6 +400,28 @@ impl MenuBar {
                 self.paint();
             }
             Event::ClockTick => self.update_clock(),
+            Event::BarHover(inside) if self.config.auto_hide => {
+                let timer_window = self.screens[0].window.window();
+                if inside {
+                    timer_window.kill_timer(sys::BAR_HIDE_TIMER);
+                    if !self.revealed {
+                        self.revealed = true;
+                        self.paint();
+                    }
+                } else {
+                    timer_window.set_timer(sys::BAR_HIDE_TIMER, HIDE_DELAY_MS);
+                }
+            }
+            Event::BarHide => {
+                self.screens[0]
+                    .window
+                    .window()
+                    .kill_timer(sys::BAR_HIDE_TIMER);
+                if self.revealed {
+                    self.revealed = false;
+                    self.paint();
+                }
+            }
             Event::PowerChanged => {
                 self.battery = sys::battery();
                 self.paint();
@@ -455,10 +494,17 @@ impl MenuBar {
         if self.config.show_wifi {
             push_right(Item::Wifi, ICON_WIDTH, &mut items);
         }
+        if self.config.show_tray {
+            push_right(Item::Tray, ICON_WIDTH, &mut items);
+        }
         items
     }
 
     fn paint(&mut self) {
+        if self.config.auto_hide && !self.revealed {
+            self.paint_strips();
+            return;
+        }
         for screen in &mut self.screens {
             if screen.target.is_none() && screen.size.0 > 0 {
                 match self
@@ -519,6 +565,36 @@ impl MenuBar {
         }
     }
 
+    // Hidden bars shrink to a one pixel line along the top edge that only catches the mouse
+    fn paint_strips(&mut self) {
+        for screen in &mut self.screens {
+            if screen.strip.is_none() {
+                match self
+                    .factory
+                    .layered(screen.size.0, 1, screen.monitor.dpi as f32)
+                {
+                    Ok(strip) => screen.strip = Some(strip),
+                    Err(e) => {
+                        log::error!("failed to create menu bar strip: {e}");
+                        continue;
+                    }
+                }
+            }
+            let Some(strip) = &screen.strip else { continue };
+            let full = Rect::new(0.0, 0.0, screen.size.0 as f32, 1.0);
+            let drawn = strip.draw(&self.factory, |canvas| {
+                canvas.fill_rounded_rect(full, 0.0, Color::rgba(0.0, 0.0, 0.0, 0.01));
+            });
+            if drawn.is_ok() {
+                let hwnd = screen.window.window().hwnd();
+                if let Err(e) = strip.present(hwnd, screen.origin.0, screen.origin.1) {
+                    log::error!("menu bar strip present failed: {e}");
+                }
+            }
+            screen.hits.clear();
+        }
+    }
+
     fn draw_item(&self, canvas: &Canvas, item: Item, rect: Rect, palette: &Palette) {
         let (cx, cy) = rect.center();
         match item {
@@ -555,6 +631,18 @@ impl MenuBar {
                 if let Some(battery) = self.battery {
                     self.draw_battery(canvas, rect, battery, palette);
                 }
+            }
+            Item::Tray => {
+                let s = 3.5;
+                canvas.polyline(
+                    &[
+                        (cx - s, cy - s * 0.5),
+                        (cx, cy + s * 0.5),
+                        (cx + s, cy - s * 0.5),
+                    ],
+                    1.5,
+                    palette.text,
+                );
             }
             Item::ControlCenter => {
                 let color = palette.text;
@@ -629,8 +717,22 @@ impl MenuBar {
                 return self.logo_menu(owner, screen_x, screen_y);
             }
             Item::Clock => sys::press_win_with('N'),
+            Item::Wifi | Item::Battery | Item::Volume if self.config.status_menus => {
+                let anchor = screen.origin.0 + (rect.center().0 * scale) as i32;
+                let status = match item {
+                    Item::Wifi => Status::Network,
+                    Item::Battery => Status::Battery,
+                    _ => Status::Sound,
+                };
+                return Some(Action::Status(status, anchor));
+            }
             Item::Wifi | Item::Battery | Item::Volume | Item::ControlCenter => {
                 return Some(Action::ControlCenter)
+            }
+            Item::Tray => {
+                return Some(Action::Tray(
+                    screen.origin.0 + (rect.center().0 * scale) as i32,
+                ))
             }
             Item::App => {}
         }

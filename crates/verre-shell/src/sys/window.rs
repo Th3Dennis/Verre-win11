@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 use verre_core::ipc::Message;
 use windows::core::{Error, Result, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::ValidateRect;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::POWERBROADCAST_SETTING;
@@ -32,11 +32,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    SetWindowPos, HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, WINDOWPOS,
-    WM_WINDOWPOSCHANGING, WS_EX_TRANSPARENT,
+    GetWindowRect, SetWindowPos, HTCAPTION, HWND_BOTTOM, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_SHOWWINDOW, WINDOWPOS, WM_EXITSIZEMOVE, WM_MOUSEWHEEL, WM_WINDOWPOSCHANGING,
 };
 
 pub const TRAY_CALLBACK: u32 = WM_APP + 1;
+pub const TRAY_ICON_ID: usize = 1;
 pub const APPBAR_CALLBACK: u32 = WM_APP + 2;
 const NETWORK_CHANGED: u32 = WM_APP + 3;
 const VOLUME_CHANGED: u32 = WM_APP + 4;
@@ -47,7 +48,9 @@ const WINDOWS_CHANGED: u32 = WM_APP + 8;
 const CONTROLS_CHANGED: u32 = WM_APP + 9;
 const WIDGETS_READY: u32 = WM_APP + 10;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
+const MK_CONTROL_FLAG: usize = 0x8;
 pub const CLOCK_TIMER: usize = 1;
+pub const BAR_HIDE_TIMER: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Input {
@@ -85,6 +88,8 @@ pub enum Event {
         flag: bool,
     },
     BarDpiChanged,
+    BarHover(bool),
+    BarHide,
     DisplayChanged,
     ThemeChanged,
     ClockTick,
@@ -97,9 +102,13 @@ pub enum Event {
     ControlsChanged,
     WidgetsReady,
     WidgetTimer(usize),
+    WidgetMoved,
+    WidgetZoom(bool),
+    TrayChanged,
     Hotkey(i32),
     Dock(Input),
     Panel(Input),
+    TrayPanel(Input),
 }
 
 struct Registered {
@@ -110,6 +119,12 @@ struct Registered {
 static REGISTERED: OnceLock<Registered> = OnceLock::new();
 static MAIN_WINDOW: AtomicIsize = AtomicIsize::new(0);
 static WINDOWS_PENDING: AtomicBool = AtomicBool::new(false);
+static SELF_BROADCAST: AtomicBool = AtomicBool::new(false);
+
+// Our own TaskbarCreated broadcast reaches our main window too, and must not rebuild the bars
+pub fn set_self_broadcast(on: bool) {
+    SELF_BROADCAST.store(on, Ordering::Release);
+}
 
 thread_local! {
     static EVENTS: RefCell<VecDeque<Event>> = RefCell::default();
@@ -145,10 +160,16 @@ fn split_point(value: usize) -> (i32, i32) {
 fn translate_main(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Event> {
     match msg {
         // NOTIFYICON_VERSION_4 puts the event in the low word of lparam and the anchor point in wparam
+        // Older hosts ignore NIM_SETVERSION and send plain mouse messages, so take those too
         TRAY_CALLBACK => match (lparam.0 & 0xffff) as u32 {
             NIN_SELECT | NIN_KEYSELECT => Some(Event::TrayOpen),
+            WM_LBUTTONUP if wparam.0 == TRAY_ICON_ID => Some(Event::TrayOpen),
             WM_CONTEXTMENU => {
                 let (x, y) = split_point(wparam.0);
+                Some(Event::TrayMenu { x, y })
+            }
+            WM_RBUTTONUP if wparam.0 == TRAY_ICON_ID => {
+                let (x, y) = super::cursor_point();
                 Some(Event::TrayMenu { x, y })
             }
             _ => None,
@@ -175,7 +196,7 @@ fn translate_main(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Event> {
         _ => {
             let registered = registered();
             if msg == registered.taskbar_created {
-                return Some(Event::TaskbarCreated);
+                return (!SELF_BROADCAST.load(Ordering::Acquire)).then_some(Event::TaskbarCreated);
             }
             registered
                 .ipc
@@ -241,6 +262,19 @@ extern "system" fn bar_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         WM_DISPLAYCHANGE => Some(Event::DisplayChanged),
         WM_SETTINGCHANGE if is_theme_change(lparam) => Some(Event::ThemeChanged),
         WM_TIMER if wparam.0 == CLOCK_TIMER => Some(Event::ClockTick),
+        WM_TIMER if wparam.0 == BAR_HIDE_TIMER => Some(Event::BarHide),
+        WM_MOUSEMOVE => {
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            // SAFETY: track is a valid TRACKMOUSEEVENT for our own window.
+            let _ = unsafe { TrackMouseEvent(&mut track) };
+            Some(Event::BarHover(true))
+        }
+        WM_MOUSELEAVE => Some(Event::BarHover(false)),
         WM_TIMECHANGE => Some(Event::ClockTick),
         WM_POWERBROADCAST if wparam.0 as u32 == PBT_POWERSETTINGCHANGE => {
             is_power_setting(lparam).then_some(Event::PowerChanged)
@@ -260,16 +294,20 @@ extern "system" fn bar_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-fn surface_event<const PANEL: bool>(input: Input) -> Event {
-    if PANEL {
-        Event::Panel(input)
-    } else {
-        Event::Dock(input)
+const DOCK: u8 = 0;
+const PANEL: u8 = 1;
+const TRAY_PANEL: u8 = 2;
+
+fn surface_event<const KIND: u8>(input: Input) -> Event {
+    match KIND {
+        PANEL => Event::Panel(input),
+        TRAY_PANEL => Event::TrayPanel(input),
+        _ => Event::Dock(input),
     }
 }
 
 // Layered surfaces: the dock never takes focus, the Control Centre panel does so it can close on focus loss
-extern "system" fn surface_wndproc<const PANEL: bool>(
+extern "system" fn surface_wndproc<const KIND: u8>(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -277,7 +315,7 @@ extern "system" fn surface_wndproc<const PANEL: bool>(
 ) -> LRESULT {
     let point = || split_point(lparam.0 as usize);
     let input = match msg {
-        WM_MOUSEACTIVATE if !PANEL => return LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEACTIVATE if KIND == DOCK => return LRESULT(MA_NOACTIVATE as isize),
         WM_KEYDOWN => Some(Input::Key(wparam.0 as u32)),
         WM_ACTIVATE if wparam.0 & 0xffff == WA_INACTIVE as usize => Some(Input::Deactivated),
         WM_MOUSEMOVE => {
@@ -301,7 +339,7 @@ extern "system" fn surface_wndproc<const PANEL: bool>(
         }
         WM_LBUTTONUP => {
             let (x, y) = point();
-            push_event(surface_event::<PANEL>(Input::Up { x, y }));
+            push_event(surface_event::<KIND>(Input::Up { x, y }));
             // SAFETY: releases the capture taken on button down.
             let _ = unsafe { ReleaseCapture() };
             return LRESULT(0);
@@ -328,7 +366,7 @@ extern "system" fn surface_wndproc<const PANEL: bool>(
     };
     match input {
         Some(input) => {
-            push_event(surface_event::<PANEL>(input));
+            push_event(surface_event::<KIND>(input));
             LRESULT(0)
         }
         // SAFETY: forwards the unmodified message to the default handler.
@@ -417,6 +455,13 @@ impl OwnedWindow {
         let _ = unsafe { ShowWindow(self.0, SW_HIDE) };
     }
 
+    pub fn position(&self) -> (i32, i32) {
+        let mut rect = RECT::default();
+        // SAFETY: rect is a valid out pointer for our own window.
+        let _ = unsafe { GetWindowRect(self.0, &mut rect) };
+        (rect.left, rect.top)
+    }
+
     pub fn show(&self) {
         // SAFETY: the window handle is owned by self and still alive.
         let _ = unsafe { ShowWindow(self.0, SW_SHOW) };
@@ -444,9 +489,7 @@ pub struct MessageWindow(OwnedWindow);
 impl MessageWindow {
     pub fn create(class: &str) -> Result<Self> {
         registered();
-        // SAFETY: setting the awareness of our own process before any window exists.
-        let _ =
-            unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        set_dpi_aware();
         let hwnd = create(class, main_wndproc, WS_EX_TOOLWINDOW)?;
         allow_from_explorer(hwnd, registered().taskbar_created);
         allow_from_explorer(hwnd, TRAY_CALLBACK);
@@ -483,7 +526,16 @@ pub fn create_bar_window(class: &str) -> Result<OwnedWindow> {
 pub fn create_panel_window(class: &str) -> Result<OwnedWindow> {
     create(
         class,
-        surface_wndproc::<true>,
+        surface_wndproc::<PANEL>,
+        WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+    )
+    .map(OwnedWindow)
+}
+
+pub fn create_tray_panel_window(class: &str) -> Result<OwnedWindow> {
+    create(
+        class,
+        surface_wndproc::<TRAY_PANEL>,
         WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
     )
     .map(OwnedWindow)
@@ -492,7 +544,7 @@ pub fn create_panel_window(class: &str) -> Result<OwnedWindow> {
 pub fn create_dock_window(class: &str) -> Result<OwnedWindow> {
     create(
         class,
-        surface_wndproc::<false>,
+        surface_wndproc::<DOCK>,
         WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
     )
     .inspect(|hwnd| allow_from_explorer(*hwnd, APPBAR_CALLBACK))
@@ -541,16 +593,34 @@ extern "system" fn widget_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             push_event(Event::WidgetTimer(wparam.0));
             LRESULT(0)
         }
+        // Dragging anywhere moves the widgets with the system move loop
+        WM_NCHITTEST => LRESULT(HTCAPTION as isize),
+        WM_EXITSIZEMOVE => {
+            push_event(Event::WidgetMoved);
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL if wparam.0 & MK_CONTROL_FLAG != 0 => {
+            push_event(Event::WidgetZoom(
+                ((wparam.0 >> 16) & 0xffff) as u16 as i16 > 0,
+            ));
+            LRESULT(0)
+        }
         // SAFETY: default handling for our own window.
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
+}
+
+// Without this Windows reports 96 DPI everywhere and scales our bitmaps up blurry, or not at all for layered windows
+pub fn set_dpi_aware() {
+    // SAFETY: setting the awareness of our own process before any window exists.
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 }
 
 pub fn create_widget_window(class: &str) -> Result<OwnedWindow> {
     create(
         class,
         widget_wndproc,
-        WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+        WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
     )
     .map(OwnedWindow)
 }

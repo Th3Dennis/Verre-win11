@@ -250,6 +250,12 @@ impl App {
                 changed |= theme.toggle_row(ui, "Transparent background", &mut bar.transparent);
                 theme.divider(ui);
                 changed |= theme.toggle_row(ui, "Show on all displays", &mut bar.all_displays);
+                theme.divider(ui);
+                changed |= theme.toggle_row(
+                    ui,
+                    "Hide automatically, show when the mouse is at the top",
+                    &mut bar.auto_hide,
+                );
             });
         });
         ui.add_enabled_ui(bar.enabled, |ui| {
@@ -260,6 +266,7 @@ impl App {
                     (&mut bar.show_battery, "Battery"),
                     (&mut bar.show_volume, "Volume"),
                     (&mut bar.show_control_center, "Control Centre"),
+                    (&mut bar.show_tray, "Background apps (arrow)"),
                     (&mut bar.show_clock, "Clock"),
                 ];
                 let last = items.len() - 1;
@@ -269,6 +276,13 @@ impl App {
                         theme.divider(ui);
                     }
                 }
+            });
+            theme.card(ui, |ui| {
+                changed |= theme.toggle_row(
+                    ui,
+                    "Wi-Fi, sound and battery open their own panel",
+                    &mut bar.status_menus,
+                );
             });
             theme.group_label(ui, "Clock");
             theme.card(ui, |ui| {
@@ -349,47 +363,63 @@ impl App {
         });
 
         theme.group_label(ui, "Pinned apps");
+        theme.card(ui, |ui| {
+            changed |= theme.toggle_row(
+                ui,
+                "Same apps as the Windows taskbar",
+                &mut dock.taskbar_pins,
+            );
+        });
+        if dock.taskbar_pins {
+            theme.note(
+                ui,
+                "Pin and unpin apps in the Windows taskbar. Changing the dock by hand turns this off.",
+            );
+        }
         let count = dock.pinned.len();
         let mut edit = None;
-        theme.card(ui, |ui| {
-            for (i, app) in dock.pinned.iter().enumerate() {
-                let name = app.path.file_name().map_or_else(
-                    || app.path.display().to_string(),
-                    |n| n.to_string_lossy().into(),
-                );
-                theme.row(ui, &name, |ui| {
-                    if ui.button("Remove").clicked() {
-                        edit = Some((i, None));
-                    }
-                    if ui
-                        .add_enabled(i + 1 < count, egui::Button::new("Down"))
-                        .clicked()
-                    {
-                        edit = Some((i, Some(i + 1)));
-                    }
-                    if ui.add_enabled(i > 0, egui::Button::new("Up")).clicked() {
-                        edit = Some((i, Some(i - 1)));
+        let manual = !dock.taskbar_pins;
+        ui.add_enabled_ui(manual, |ui| {
+            theme.card(ui, |ui| {
+                for (i, app) in dock.pinned.iter().enumerate() {
+                    let name = app.path.file_name().map_or_else(
+                        || app.path.display().to_string(),
+                        |n| n.to_string_lossy().into(),
+                    );
+                    theme.row(ui, &name, |ui| {
+                        if ui.button("Remove").clicked() {
+                            edit = Some((i, None));
+                        }
+                        if ui
+                            .add_enabled(i + 1 < count, egui::Button::new("Down"))
+                            .clicked()
+                        {
+                            edit = Some((i, Some(i + 1)));
+                        }
+                        if ui.add_enabled(i > 0, egui::Button::new("Up")).clicked() {
+                            edit = Some((i, Some(i - 1)));
+                        }
+                    });
+                    theme.divider(ui);
+                }
+                ui.horizontal(|ui| {
+                    ui.set_min_height(30.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.new_pin)
+                            .hint_text("Path to an .exe or .lnk file")
+                            .desired_width(ui.available_width() - 60.0),
+                    );
+                    let path = self.new_pin.trim().trim_matches('"');
+                    if ui.button("Add").clicked() && !path.is_empty() {
+                        dock.pinned.push(PinnedApp {
+                            path: path.into(),
+                            args: None,
+                        });
+                        self.new_pin.clear();
+                        changed = true;
                     }
                 });
-                theme.divider(ui);
-            }
-            ui.horizontal(|ui| {
-                ui.set_min_height(30.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.new_pin)
-                        .hint_text("Path to an .exe or .lnk file")
-                        .desired_width(ui.available_width() - 60.0),
-                );
-                let path = self.new_pin.trim().trim_matches('"');
-                if ui.button("Add").clicked() && !path.is_empty() {
-                    dock.pinned.push(PinnedApp {
-                        path: path.into(),
-                        args: None,
-                    });
-                    self.new_pin.clear();
-                    changed = true;
-                }
-            });
+            })
         });
         match edit {
             Some((i, Some(j))) => dock.pinned.swap(i, j),
@@ -410,6 +440,7 @@ impl App {
         });
         for path in dropped {
             dock.pinned.push(PinnedApp { path, args: None });
+            dock.taskbar_pins = false;
             changed = true;
         }
         if changed {
@@ -572,7 +603,29 @@ impl App {
                 changed |= theme.toggle_row(ui, "Calendar", &mut widgets.calendar);
                 theme.divider(ui);
                 changed |= theme.toggle_row(ui, "Weather", &mut widgets.weather);
+                theme.divider(ui);
+                theme.row(ui, "Size", |ui| {
+                    let size = ui.add(egui::Slider::new(
+                        &mut widgets.scale,
+                        verre_shell::WIDGET_ZOOM,
+                    ));
+                    changed |= slider_done(&size);
+                });
+                theme.divider(ui);
+                theme.row(ui, "Position", |ui| {
+                    if ui
+                        .add_enabled(widgets.position.is_some(), egui::Button::new("Reset"))
+                        .clicked()
+                    {
+                        widgets.position = None;
+                        changed = true;
+                    }
+                });
             });
+            theme.note(
+                ui,
+                "Drag the widgets to move them. Hold Ctrl and turn the mouse wheel over them to change their size.",
+            );
             theme.group_label(ui, "Weather");
             theme.card(ui, |ui| {
                 theme.row(ui, "City", |ui| {

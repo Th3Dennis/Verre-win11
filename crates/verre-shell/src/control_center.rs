@@ -26,6 +26,14 @@ const OPEN_TIME: Duration = Duration::from_millis(180);
 // A click on the menu bar button first takes focus away, which already closed the panel
 const REOPEN_GUARD: Duration = Duration::from_millis(300);
 
+// A menu bar status icon opens the panel with only its own tiles
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Network,
+    Sound,
+    Battery,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Block {
     Connectivity(usize),
@@ -244,6 +252,8 @@ pub struct ControlCenter {
     bar_height: f32,
     panel: Option<Panel>,
     closed_at: Option<Instant>,
+    only: Option<Status>,
+    anchor: Option<i32>,
 }
 
 impl ControlCenter {
@@ -258,6 +268,8 @@ impl ControlCenter {
             bar_height: 0.0,
             panel: None,
             closed_at: None,
+            only: None,
+            anchor: None,
         };
         center.apply_config(config)?;
         Ok(center)
@@ -281,11 +293,31 @@ impl ControlCenter {
     }
 
     pub fn toggle(&mut self) {
+        self.toggle_view(None, None);
+    }
+
+    // anchor is the screen x of the menu bar icon, in pixels
+    pub fn toggle_status(&mut self, status: Status, anchor: i32) {
+        self.toggle_view(Some(status), Some(anchor));
+    }
+
+    fn toggle_view(&mut self, only: Option<Status>, anchor: Option<i32>) {
+        let same = self.only == only;
         if self.panel.is_some() {
             self.close();
-        } else if self.closed_at.is_none_or(|at| at.elapsed() > REOPEN_GUARD) {
-            self.open();
+            if same {
+                return;
+            }
+        } else if same
+            && self
+                .closed_at
+                .is_some_and(|at| at.elapsed() <= REOPEN_GUARD)
+        {
+            return;
         }
+        self.only = only;
+        self.anchor = anchor;
+        self.open();
     }
 
     pub fn open(&mut self) {
@@ -479,6 +511,15 @@ impl ControlCenter {
 
     fn blocks(&self, state: &State) -> Vec<Block> {
         let config = &self.config;
+        match self.only {
+            Some(Status::Network) => {
+                let rows = usize::from(config.wifi) + usize::from(config.bluetooth);
+                return vec![Block::Connectivity(if rows == 0 { 2 } else { rows })];
+            }
+            Some(Status::Sound) if state.volume.is_some() => return vec![Block::Volume],
+            Some(Status::Battery) if state.battery.is_some() => return vec![Block::Battery],
+            _ => {}
+        }
         let connectivity = usize::from(config.wifi) + usize::from(config.bluetooth);
         let battery = config.battery && state.battery.is_some();
         let mut blocks = Vec::new();
@@ -514,7 +555,13 @@ impl ControlCenter {
         let spans: Vec<_> = blocks.iter().map(|b| b.span()).collect();
         let (places, rows) = pack(&spans);
         let rows = rows.max(1) as f32;
-        let width = PAD * 2.0 + COLUMNS as f32 * UNIT + (COLUMNS - 1) as f32 * GAP;
+        let columns = places
+            .iter()
+            .zip(&spans)
+            .map(|(&(col, _), &(w, _))| col + w.min(COLUMNS))
+            .max()
+            .unwrap_or(COLUMNS) as f32;
+        let width = PAD * 2.0 + columns * UNIT + (columns - 1.0) * GAP;
         let height = PAD * 2.0 + rows * UNIT + (rows - 1.0) * GAP;
 
         let monitor = panel.monitor;
@@ -523,8 +570,14 @@ impl ControlCenter {
             (width * scale).ceil() as u32,
             (height * scale).ceil() as u32,
         );
+        let edge = (EDGE * scale).round() as i32;
+        let left = match self.anchor {
+            Some(anchor) => (anchor - size.0 as i32 / 2)
+                .clamp(monitor.left + edge, monitor.right - edge - size.0 as i32),
+            None => monitor.right - ((width + EDGE) * scale).round() as i32,
+        };
         panel.origin = (
-            monitor.right - ((width + EDGE) * scale).round() as i32,
+            left,
             monitor.top + ((self.bar_height + DROP) * scale).round() as i32,
         );
         if panel.target.as_ref().is_some_and(|t| t.size() != size) {
