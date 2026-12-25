@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fixed clicks on Verre's tray icon doing nothing while the skin is off. Explorer sends the click instead of posting it, and the message loop only noticed it with the next posted message.
+- A left click on the tray icon opens the same menu as a right click, with Settings and Quit.
+
 ## 0.2.0
 
 - Background apps: an arrow in the menu bar opens a glass panel with the notification area icons of other apps. Left and right click work as in the Windows taskbar. Verre listens as the topmost `Shell_TrayWnd` and passes every icon and AppBar message on to Explorer, so nothing is lost when Verre quits.
