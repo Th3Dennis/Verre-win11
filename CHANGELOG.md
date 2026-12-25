@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1
 
 - Fixed clicks on Verre's tray icon doing nothing while the skin is off. Explorer sends the click instead of posting it, and the message loop only noticed it with the next posted message.
 - A left click on the tray icon opens the same menu as a right click, with Settings and Quit.
