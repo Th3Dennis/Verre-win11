@@ -208,7 +208,7 @@ Changes apply live via IPC. A system tray icon (owned by the shell) offers: Sett
 
 - GitHub Actions on `windows-latest`:
   - `ci.yml` on push and PR: fmt check, clippy, tests, release build.
-  - `release.yml` on tag `v*`: build release, upload `verre.exe` and a zip as release assets.
+  - `release.yml` on push to main: when the workspace version has no release yet, build and publish `v<version>` with the installer, a zip and `verre.exe`. Bump the version to release.
 - Installer: Inno Setup (chosen in M8; per user, no admin, easy custom uninstall step). Portable zip always available.
 - Conventional commits (`feat:`, `fix:`, `chore:`). One PR per milestone or sub milestone. Update `CHANGELOG.md` per PR.
 
