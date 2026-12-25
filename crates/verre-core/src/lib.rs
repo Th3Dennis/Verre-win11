@@ -4,6 +4,7 @@ pub mod hotkey;
 pub mod ipc;
 pub mod logging;
 pub mod paths;
+pub mod shortcut;
 pub mod taskbar_pins;
 pub mod taskbar_state;
 pub mod theme;
