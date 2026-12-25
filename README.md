@@ -1,52 +1,120 @@
-# Verre
+<h1 align="center">Verre</h1>
 
-A lightweight native Rust shell skin that gives Windows 11 a macOS style menu bar, dock and Control Centre.
+<p align="center">
+  A light, native shell skin that gives Windows 11 a macOS style menu bar, dock, Control Centre and desktop widgets.
+</p>
 
-Status: early development. See [PLAN.md](PLAN.md) for the roadmap and [CHANGELOG.md](CHANGELOG.md) for progress.
+<p align="center">
+  <a href="https://github.com/Th3Dennis/Verre-win11/releases/latest"><b>Download</b></a> ·
+  <a href="#features">Features</a> ·
+  <a href="#settings">Settings</a> ·
+  <a href="#build-from-source">Build</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
 
-## Requirements
+![Menu bar with calendar and weather widgets on the desktop](docs/images/desktop.png)
 
-- Windows 11 22H2 or newer, x86_64
-- Rust stable toolchain (MSVC)
+Verre (French for glass) puts a see-through menu bar at the top of the screen and a dock at the bottom, and hides the Windows taskbar while it runs. It is a single Rust executable of about 4 MB that uses no CPU when idle. Turn it off or quit it and your normal taskbar is back.
+
+> Verre is young software. If the taskbar ever stays hidden, run **Restore Windows taskbar** from the Start menu.
+
+## Features
+
+### Dock
+
+![Dock with magnified icons and running indicators](docs/images/dock.png)
+
+- Shows the apps pinned to your Windows taskbar plus everything that is running
+- Icons grow under the mouse, dots mark running apps
+- Drag to reorder, drag out to remove, right click for the window list and Quit
+- Hides itself and slides up when the mouse touches the bottom edge, or stays visible if you prefer
+
+### Menu bar
+
+- Name of the app in front, Wi-Fi, sound, battery, date and time
+- Tray icons of other apps behind an arrow, with left and right click as usual
+- System menu with sleep, restart, shut down, lock and log out
+- On every display, and can hide itself until you reach the top edge
+
+### Control Centre
+
+| Light | Dark |
+|---|---|
+| ![Control Centre in light mode](docs/images/control-centre-light.png) | ![Control Centre in dark mode](docs/images/control-centre-dark.png) |
+
+- Wi-Fi, Bluetooth, dark mode, Focus, sound, brightness, battery and media controls
+- Opens from the menu bar or with `Win+Alt+C`
+- Tiles your PC does not support are hidden or shown as unavailable
+
+### Widgets
+
+- Calendar and weather on the desktop, below all windows
+- Drag them anywhere, resize them with `Ctrl` and the mouse wheel
+- Forecasts come from [Open-Meteo](https://open-meteo.com) without an account; only the coordinates of your city are sent
+
+## Settings
+
+![Verre settings, Appearance page](docs/images/settings.png)
+
+Each part can be switched off on its own. Theme, accent colour, glass tint, corner radius, text size and motion apply live.
 
 ## Install
 
-Download `verre-setup-<version>-x86_64.exe` from the releases page and run it. It installs per user into `%LOCALAPPDATA%\Programs\Verre` without admin rights, adds Start menu entries and can start Verre at sign in. Installing over a running copy quits it first.
+You need Windows 11 22H2 or newer on x86_64.
 
-Uninstall from Settings > Apps. The uninstaller quits Verre, restores the Windows taskbar and removes the autostart entry. Config and logs in `%APPDATA%\Verre` and `%LOCALAPPDATA%\Verre` are kept.
+1. Download `verre-setup-<version>-x86_64.exe` from the [latest release](https://github.com/Th3Dennis/Verre-win11/releases/latest).
+2. Run it. It installs for your user only and needs no admin rights.
+3. The installer is not code signed yet, so SmartScreen may warn you. Choose **More info**, then **Run anyway**.
 
-A portable zip with just `verre.exe` is published next to the installer.
+Prefer no installer? The release also has a portable zip.
 
-## Build
+To remove Verre, uninstall it from Windows Settings > Apps. That restores the taskbar and removes the autostart entry. Your config and logs are kept.
+
+## Command line
+
+| Command | Effect |
+|---|---|
+| `verre.exe` | Start Verre |
+| `verre.exe --settings` | Open the settings |
+| `verre.exe --restore` | Restore the Windows taskbar and exit |
+| `verre.exe --quit` | Quit the running instance |
+| `verre.exe --uninstall` | Quit, restore the taskbar and remove autostart (used by the uninstaller) |
+
+## Files
+
+| Path | Content |
+|---|---|
+| `%APPDATA%\Verre\config.toml` | Config, created on first start. A broken file is kept as `config.toml.bak` and replaced with defaults |
+| `%LOCALAPPDATA%\Verre\logs` | Logs, errors only unless `general.log_level` is raised |
+
+## Known limits
+
+- The glass is tinted but not blurred. Windows offers no backdrop blur for this kind of transparent window.
+- Focus opens the Windows notification settings, because there is no public API to switch it.
+- There is no ARM64 build yet.
+
+## Build from source
+
+Install the stable Rust toolchain (MSVC) and run:
 
 ```
 cargo build --release
 ```
 
-The binary is written to `target\release\verre.exe`. To build the installer, install Inno Setup 6 and run `iscc /DAppVersion=0.1.0 installer\verre.iss`; it lands in `target\installer`.
-
-## Usage
-
-| Command | Effect |
-|---|---|
-| `verre.exe` | Start the shell (single instance, tray icon) |
-| `verre.exe --settings` | Open the settings app |
-| `verre.exe --restore` | Restore the Windows taskbar and exit |
-| `verre.exe --quit` | Quit a running shell |
-| `verre.exe --uninstall` | Quit the shell, restore the taskbar and remove autostart (run by the uninstaller) |
-
-Config lives in `%APPDATA%\Verre\config.toml` and is created with defaults on first start. A broken file is renamed to `config.toml.bak` and replaced with defaults. While the skin is enabled the Windows taskbar is hidden; if it ever stays hidden, run `verre.exe --restore`. Start with Windows is a per user `HKCU` Run entry managed from the settings app. Logs are written to `%LOCALAPPDATA%\Verre\logs`; only errors are logged unless `general.log_level` is raised.
-
-## Workspace
+The result is `target\release\verre.exe`. For the installer, install Inno Setup 6 and run `iscc /DAppVersion=<version> installer\verre.iss`; it lands in `target\installer`.
 
 | Crate | Purpose |
 |---|---|
 | `verre-core` | Config, paths, IPC messages, autostart, logging |
 | `verre-render` | Icons, Direct2D and DirectWrite helpers |
-| `verre-shell` | Menu bar, dock, Control Centre, taskbar control |
+| `verre-shell` | Menu bar, dock, Control Centre, widgets, taskbar control |
 | `verre-settings` | egui settings app |
 | `verre` | Binary and mode dispatch |
+
+See [PLAN.md](PLAN.md) for the design and [docs/perf.md](docs/perf.md) for measurements.
 
 ## Licence
 
 MIT, see [LICENSE](LICENSE).
+
+Verre is an independent project and is not affiliated with Apple or Microsoft. It contains no Apple assets. macOS is a trademark of Apple Inc., Windows is a trademark of Microsoft.
