@@ -9,6 +9,7 @@ use windows::Win32::Graphics::Dwm::DwmFlush;
 use super::window::post_frame;
 
 const FALLBACK: Duration = Duration::from_millis(15);
+const MAX_EARLY: u32 = 3;
 
 #[derive(Default)]
 struct Shared {
@@ -27,12 +28,15 @@ impl FrameClock {
         thread::Builder::new()
             .stack_size(64 * 1024)
             .spawn(move || {
+                let mut early = 0;
                 while !shared.stop.load(Ordering::Acquire) {
                     let start = Instant::now();
                     // SAFETY: only waits for the next composition.
                     let synced = unsafe { DwmFlush() }.is_ok();
-                    // Without a running display it returns at once
-                    if !synced || start.elapsed() < Duration::from_millis(1) {
+                    // It returns at once without a running display, but also now and then just before a picture
+                    let at_once = !synced || start.elapsed() < Duration::from_millis(1);
+                    early = if at_once { early + 1 } else { 0 };
+                    if early > MAX_EARLY {
                         thread::sleep(FALLBACK);
                     }
                     if !shared.pending.swap(true, Ordering::AcqRel) {

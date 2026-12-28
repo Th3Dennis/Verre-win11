@@ -1264,10 +1264,14 @@ impl Dock {
             return true;
         }
         let foreground = sys::foreground_root();
-        let active = foreground.is_some_and(|fg| item.windows.iter().any(|w| w.hwnd == fg));
+        // Windows can keep a window in front after it was minimized, the next click has to bring it back
+        let active = foreground.is_some_and(|fg| {
+            item.windows.iter().any(|w| w.hwnd == fg) && !sys::is_minimized(fg)
+        });
         match (active, self.config.foreground_click) {
             (true, ClickAction::Minimize) => {
-                for window in item.windows.iter().filter(|w| !w.minimized) {
+                let open = |w: &&AppWindow| !sys::is_minimized(w.hwnd);
+                for window in item.windows.iter().filter(open) {
                     sys::minimize_window(window.hwnd);
                 }
                 false
@@ -1283,7 +1287,7 @@ impl Dock {
                 let window = item
                     .windows
                     .iter()
-                    .find(|w| !w.minimized)
+                    .find(|w| !sys::is_minimized(w.hwnd))
                     .unwrap_or(&item.windows[0]);
                 sys::activate_window(window.hwnd);
                 true

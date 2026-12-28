@@ -206,6 +206,11 @@ pub fn activate_window(hwnd: HWND) {
     }
 }
 
+pub fn is_minimized(hwnd: HWND) -> bool {
+    // SAFETY: plain query, false for a vanished window.
+    unsafe { IsIconic(hwnd) }.as_bool()
+}
+
 pub fn minimize_window(hwnd: HWND) {
     // SAFETY: asynchronous so a hung app cannot block the shell.
     let _ = unsafe { ShowWindowAsync(hwnd, SW_MINIMIZE) };
