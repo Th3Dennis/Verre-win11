@@ -4,8 +4,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, SIZE, WPARAM};
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, SIZE, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
     BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP,
@@ -21,13 +23,13 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, EnumWindows, FindWindowExW, GetAncestor, GetClassNameW, GetDesktopWindow,
-    GetForegroundWindow, GetIconInfo, GetWindow, GetWindowLongW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, PrivateExtractIconsW,
-    SetForegroundWindow, ShowWindowAsync, CHILDID_SELF, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY,
-    EVENT_OBJECT_HIDE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_UNCLOAKED, GA_PARENT, GA_ROOTOWNER,
-    GWL_EXSTYLE, GW_OWNER, HICON, ICONINFO, OBJID_WINDOW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW,
+    GetForegroundWindow, GetIconInfo, GetTopWindow, GetWindow, GetWindowLongW, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW,
+    PrivateExtractIconsW, SetForegroundWindow, ShowWindowAsync, CHILDID_SELF, EVENT_OBJECT_CLOAKED,
+    EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_UNCLOAKED,
+    GA_PARENT, GA_ROOTOWNER, GWL_EXSTYLE, GW_HWNDNEXT, GW_OWNER, HICON, ICONINFO, OBJID_WINDOW,
+    SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 use verre_core::shortcut;
@@ -457,6 +459,54 @@ pub fn icon(path: &Path, size: u32) -> Option<Icon> {
         None
     };
     own.or_else(|| helper_icon(path, size))
+}
+
+// Without the invisible borders, those of a maximised window reach onto the next display
+fn visible_bounds(hwnd: HWND, bounds: &mut RECT) -> bool {
+    // SAFETY: bounds is a valid RECT as DWMWA_EXTENDED_FRAME_BOUNDS expects.
+    unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            bounds as *mut RECT as *mut _,
+            size_of::<RECT>() as u32,
+        )
+        .or_else(|_| GetWindowRect(hwnd, bounds))
+        .is_ok()
+    }
+}
+
+// Whether a visible window of another app overlaps rect, the desktop, shell windows and invisible overlays do not count
+pub fn window_under(rect: RECT) -> bool {
+    let own = std::process::id();
+    // SAFETY: walks the top level z order, queries on vanished windows fail harmlessly.
+    unsafe {
+        let mut hwnd = GetTopWindow(None).ok();
+        while let Some(current) = hwnd {
+            let mut pid = 0;
+            GetWindowThreadProcessId(current, Some(&mut pid));
+            let mut bounds = RECT::default();
+            let candidate = pid != own
+                && IsWindowVisible(current).as_bool()
+                && !IsIconic(current).as_bool()
+                && !is_cloaked(current)
+                && GetWindowLongW(current, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 == 0
+                && visible_bounds(current, &mut bounds);
+            if candidate
+                && bounds.left < rect.right
+                && bounds.right > rect.left
+                && bounds.top < rect.bottom
+                && bounds.bottom > rect.top
+            {
+                let class = read_wide(|buf| GetClassNameW(current, buf));
+                if !IGNORED_CLASSES.contains(&class.as_str()) {
+                    return true;
+                }
+            }
+            hwnd = GetWindow(current, GW_HWNDNEXT).ok();
+        }
+    }
+    false
 }
 
 unsafe extern "system" fn windows_callback(

@@ -16,7 +16,8 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    GetAsyncKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    VK_LBUTTON, VK_RBUTTON,
 };
 use windows::Win32::UI::Shell::NIN_SELECT;
 use windows::Win32::UI::WindowsAndMessaging::MSGFLT_ALLOW;
@@ -53,6 +54,7 @@ const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 const MK_CONTROL_FLAG: usize = 0x8;
 pub const CLOCK_TIMER: usize = 1;
 pub const BAR_HIDE_TIMER: usize = 2;
+pub const BAR_REVEAL_TIMER: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Input {
@@ -91,6 +93,7 @@ pub enum Event {
     BarDpiChanged,
     BarHover(bool),
     BarHide,
+    BarReveal,
     DisplayChanged,
     ThemeChanged,
     ClockTick,
@@ -275,6 +278,7 @@ extern "system" fn bar_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         WM_SETTINGCHANGE if is_theme_change(lparam) => Some(Event::ThemeChanged),
         WM_TIMER if wparam.0 == CLOCK_TIMER => Some(Event::ClockTick),
         WM_TIMER if wparam.0 == BAR_HIDE_TIMER => Some(Event::BarHide),
+        WM_TIMER if wparam.0 == BAR_REVEAL_TIMER => Some(Event::BarReveal),
         WM_MOUSEMOVE => {
             let mut track = TRACKMOUSEEVENT {
                 cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
@@ -602,6 +606,15 @@ pub fn notify_audio_device_changed() {
 // WinEvent callbacks run inside GetMessageW, so a posted message is needed to wake the loop
 pub fn notify_foreground_changed() {
     post_to_main(FOREGROUND_CHANGED);
+}
+
+pub fn mouse_buttons_down() -> bool {
+    // SAFETY: plain key state queries.
+    unsafe {
+        [VK_LBUTTON, VK_RBUTTON]
+            .iter()
+            .any(|key| GetAsyncKeyState(key.0 as i32) < 0)
+    }
 }
 
 pub fn notify_widgets_ready() {

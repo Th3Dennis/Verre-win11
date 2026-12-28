@@ -8,7 +8,7 @@ use verre_core::theme;
 use verre_render::d2d::{
     Align, Canvas, Color, DrawError, Factory, LayeredTarget, Rect, TextFormat,
 };
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::Shell::{ABN_FULLSCREENAPP, ABN_POSCHANGED};
 
 use crate::control_center::Status;
@@ -22,7 +22,10 @@ const TEXT_SIZE: f32 = 13.0;
 const ICON_SIZE: f32 = 14.0;
 const ITEM_PADDING: f32 = 8.0;
 const ICON_WIDTH: f32 = 30.0;
-const HIDE_DELAY_MS: u32 = 600;
+const HIDE_DELAY_MS: u32 = 350;
+const REVEAL_DELAY_MS: u32 = 250;
+// Leaves the caption buttons of maximised windows free, wider than three Windows 11 buttons
+const CORNER: f32 = 150.0;
 
 const MENU_ABOUT: u32 = 1;
 const MENU_SETTINGS: u32 = 2;
@@ -220,13 +223,6 @@ impl Screen {
             .window
             .place(&monitor, if reserve { pixels } else { 0 });
         self.size = ((rc.right - rc.left).max(1) as u32, pixels.max(1) as u32);
-        if self
-            .strip
-            .as_ref()
-            .is_some_and(|t| t.size().0 != self.size.0)
-        {
-            self.strip = None;
-        }
         self.origin = (rc.left, rc.top);
         if self.target.as_ref().is_some_and(|t| t.size() != self.size) {
             self.target = None;
@@ -402,14 +398,30 @@ impl MenuBar {
             Event::ClockTick => self.update_clock(),
             Event::BarHover(inside) if self.config.auto_hide => {
                 let timer_window = self.screens[0].window.window();
-                if inside {
-                    timer_window.kill_timer(sys::BAR_HIDE_TIMER);
-                    if !self.revealed {
-                        self.revealed = true;
-                        self.paint();
-                    }
-                } else {
-                    timer_window.set_timer(sys::BAR_HIDE_TIMER, HIDE_DELAY_MS);
+                match (inside, self.revealed) {
+                    (true, true) => timer_window.kill_timer(sys::BAR_HIDE_TIMER),
+                    (true, false) => timer_window.set_timer(sys::BAR_REVEAL_TIMER, REVEAL_DELAY_MS),
+                    (false, true) => timer_window.set_timer(sys::BAR_HIDE_TIMER, HIDE_DELAY_MS),
+                    (false, false) => timer_window.kill_timer(sys::BAR_REVEAL_TIMER),
+                }
+            }
+            Event::BarReveal => {
+                let timer_window = self.screens[0].window.window();
+                timer_window.kill_timer(sys::BAR_REVEAL_TIMER);
+                if self.revealed || !self.config.auto_hide {
+                    return None;
+                }
+                let (x, y) = sys::cursor_point();
+                let resting = self.screens.iter().any(|s| {
+                    let m = &s.monitor;
+                    x >= m.left && x < m.right && y <= m.top + 1
+                });
+                // Dragging a window to the top must not pull the bar over it
+                if resting && sys::mouse_buttons_down() {
+                    timer_window.set_timer(sys::BAR_REVEAL_TIMER, REVEAL_DELAY_MS);
+                } else if resting {
+                    self.revealed = true;
+                    self.paint();
                 }
             }
             Event::BarHide => {
@@ -516,11 +528,6 @@ impl MenuBar {
                 }
             }
         }
-        let palette = Palette::new(
-            self.dark,
-            self.config.transparent,
-            self.appearance.tint_opacity,
-        );
         let mut outcomes = Vec::with_capacity(self.screens.len());
         for screen in &self.screens {
             let items = self.layout(screen);
@@ -528,6 +535,19 @@ impl MenuBar {
                 outcomes.push((items, false));
                 continue;
             };
+            // A bar that slides in over a window gets glass, on the bare desktop it stays see-through
+            let covered = self.config.auto_hide
+                && sys::window_under(RECT {
+                    left: screen.origin.0,
+                    top: screen.origin.1,
+                    right: screen.origin.0 + screen.size.0 as i32,
+                    bottom: screen.origin.1 + screen.size.1 as i32,
+                });
+            let palette = Palette::new(
+                self.dark,
+                self.config.transparent && !covered,
+                self.appearance.tint_opacity,
+            );
             let scale = screen.scale();
             let full = Rect::new(
                 0.0,
@@ -565,14 +585,19 @@ impl MenuBar {
         }
     }
 
-    // Hidden bars shrink to a one pixel line along the top edge that only catches the mouse
+    // Hidden bars shrink to a one pixel line along the top edge that only catches the mouse, minus the corner
     fn paint_strips(&mut self) {
         for screen in &mut self.screens {
+            if screen.size.0 <= 1 {
+                continue;
+            }
+            let corner = (CORNER * screen.scale()).round() as u32;
+            let width = screen.size.0.saturating_sub(corner).max(1);
+            if screen.strip.as_ref().is_some_and(|s| s.size().0 != width) {
+                screen.strip = None;
+            }
             if screen.strip.is_none() {
-                match self
-                    .factory
-                    .layered(screen.size.0, 1, screen.monitor.dpi as f32)
-                {
+                match self.factory.layered(width, 1, screen.monitor.dpi as f32) {
                     Ok(strip) => screen.strip = Some(strip),
                     Err(e) => {
                         log::error!("failed to create menu bar strip: {e}");
@@ -581,7 +606,7 @@ impl MenuBar {
                 }
             }
             let Some(strip) = &screen.strip else { continue };
-            let full = Rect::new(0.0, 0.0, screen.size.0 as f32, 1.0);
+            let full = Rect::new(0.0, 0.0, width as f32, 1.0);
             let drawn = strip.draw(&self.factory, |canvas| {
                 canvas.fill_rounded_rect(full, 0.0, Color::rgba(0.0, 0.0, 0.0, 0.01));
             });

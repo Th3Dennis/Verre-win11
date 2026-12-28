@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.4
+
+- A hiding menu bar slides in only after the mouse rests at the top edge for a moment, never while a mouse button is held, and never in the top right corner above the caption buttons of maximised windows. It hides again faster.
+- When it slides in over a window it gets a glass background, so text stays readable over bright windows. Over the bare desktop it stays see-through.
+
 ## 0.2.3
 
 - Switching "Hide automatically" on gives the top edge back to windows on every display, switching it off reserves it again. With the tray icons in the menu bar the change never reached Explorer, so the old gap stayed until a restart.
