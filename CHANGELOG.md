@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.9
+
+- A dock icon hops lightly when a click opens a window or brings it to the front. While an app is still starting it hops up to three times. "Reduce motion" and the Windows animation setting switch it off.
+- `verre.exe` has its own icon and name, so the settings window shows the Verre logo in the dock and "Verre" in the menu bar.
+- Moving a mouse with a high polling rate over the dock redraws it at most once per frame instead of on every report.
+
 ## 0.2.8
 
 - Sharper icons in the dock. Windows enlarged a small version of many icons, now the largest one is loaded and shrunk to the exact size. Icons are drawn on whole pixels.

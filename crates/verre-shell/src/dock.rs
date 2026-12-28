@@ -26,6 +26,10 @@ const HIDE_DELAY_MS: u32 = 400;
 const PIN_REFRESH: Duration = Duration::from_secs(5);
 const MAGNIFY_SECS: f32 = 0.12;
 const SLIDE_SECS: f32 = 0.2;
+const HOP_SECS: f32 = 0.45;
+const HOP_HEIGHT: f32 = 7.0;
+const MAX_HOPS: u32 = 3;
+const MIN_FRAME: Duration = Duration::from_millis(8);
 const DRAG_THRESHOLD: f32 = 5.0;
 const LABEL_HEIGHT: f32 = 34.0;
 const MARGIN: f32 = 8.0;
@@ -135,6 +139,11 @@ fn approach(current: f32, target: f32, step: f32) -> f32 {
     } else {
         (current - step).max(target)
     }
+}
+
+fn hop_lift(laps: f32) -> f32 {
+    let t = laps.fract();
+    4.0 * t * (1.0 - t)
 }
 
 fn smoothstep(t: f32) -> f32 {
@@ -336,6 +345,26 @@ struct Drag {
     out: bool,
 }
 
+#[derive(Debug, Clone)]
+struct Hop {
+    key: String,
+    start: Instant,
+    landed: u32,
+}
+
+impl Hop {
+    fn laps(&self) -> f32 {
+        self.start.elapsed().as_secs_f32() / HOP_SECS
+    }
+
+    // Whether the icon keeps hopping: it only stops on the ground, once the app has a window or after a few hops
+    fn goes_on(&mut self, laps: u32, open: bool) -> bool {
+        let landed = laps > self.landed;
+        self.landed = laps;
+        !landed || (!open && laps < MAX_HOPS)
+    }
+}
+
 pub struct Dock {
     window: sys::DockWindow,
     factory: Rc<Factory>,
@@ -363,8 +392,10 @@ pub struct Dock {
     reveal: bool,
     press: Option<Press>,
     drag: Option<Drag>,
+    hop: Option<Hop>,
     animating: bool,
     last_tick: Instant,
+    last_render: Instant,
     visible: bool,
 }
 
@@ -413,8 +444,10 @@ impl Dock {
             reveal: !auto_hide,
             press: None,
             drag: None,
+            hop: None,
             animating: false,
             last_tick: Instant::now(),
+            last_render: Instant::now(),
             visible: false,
         };
         dock.rebuild();
@@ -673,6 +706,7 @@ impl Dock {
     }
 
     fn render(&mut self) {
+        self.last_render = Instant::now();
         let scale = self.scale();
         if self.target.is_none() {
             let width = (self.metrics.max_width(&self.slots()) * scale).ceil() as u32;
@@ -761,7 +795,18 @@ impl Dock {
             match &item.kind {
                 Kind::Separator => canvas.fill_rounded_rect(slot.rect, 0.5, palette.separator),
                 Kind::Start => self.draw_start(canvas, slot.rect),
-                Kind::App { .. } if !dragged => self.draw_icon(canvas, item, slot.rect, 1.0),
+                Kind::App { .. } if !dragged => {
+                    let lift = match &self.hop {
+                        Some(hop) if hop.key == item.key => {
+                            hop_lift(hop.laps()) * self.metrics.inset.min(HOP_HEIGHT)
+                        }
+                        _ => 0.0,
+                    };
+                    let rect = slot.rect;
+                    let rect =
+                        Rect::new(rect.left, rect.top - lift, rect.right, rect.bottom - lift);
+                    self.draw_icon(canvas, item, rect, 1.0);
+                }
                 Kind::App { .. } => {}
             }
             if !item.windows.is_empty() && !dragged {
@@ -889,22 +934,50 @@ impl Dock {
         if !sys::motion_allowed(self.appearance.reduce_motion) {
             self.magnify = magnify;
             self.shown = shown;
-        } else if (magnify != self.magnify || shown != self.shown) && !self.animating {
-            self.animating = true;
-            self.last_tick = Instant::now();
-            self.window.window().set_timer(ANIM_TIMER, FRAME_MS);
+            self.hop = None;
+        } else if magnify != self.magnify || shown != self.shown || self.hop.is_some() {
+            self.start_timer();
         }
         self.render();
     }
 
+    fn start_timer(&mut self) {
+        if !self.animating {
+            self.animating = true;
+            self.last_tick = Instant::now();
+            self.window.window().set_timer(ANIM_TIMER, FRAME_MS);
+        }
+    }
+
+    // A fast mouse reports up to 1000 moves a second, so moves within one frame are drawn together by the timer
+    fn kick_move(&mut self) {
+        if self.last_render.elapsed() < MIN_FRAME {
+            self.start_timer();
+        } else {
+            self.kick();
+        }
+    }
+
     fn animate(&mut self) {
         let now = Instant::now();
-        let dt = (now - self.last_tick).as_secs_f32().min(0.05);
+        let dt = if sys::motion_allowed(self.appearance.reduce_motion) {
+            (now - self.last_tick).as_secs_f32().min(0.05)
+        } else {
+            f32::INFINITY
+        };
         self.last_tick = now;
         let (magnify, shown) = self.targets();
         self.magnify = approach(self.magnify, magnify, dt / MAGNIFY_SECS);
         self.shown = approach(self.shown, shown, dt / SLIDE_SECS);
-        if self.magnify == magnify && self.shown == shown {
+        let hidden = self.shown <= 0.0;
+        let items = &self.items;
+        self.hop.take_if(|hop| {
+            let open = items
+                .iter()
+                .any(|i| i.key == hop.key && !i.windows.is_empty());
+            hidden || !hop.goes_on(hop.laps() as u32, open)
+        });
+        if self.magnify == magnify && self.shown == shown && self.hop.is_none() {
             self.animating = false;
             self.window.window().kill_timer(ANIM_TIMER);
         }
@@ -955,7 +1028,7 @@ impl Dock {
                 self.reveal = true;
                 self.window.window().kill_timer(HIDE_TIMER);
                 self.update_drag(x, y);
-                self.kick();
+                self.kick_move();
             }
             Input::Leave => {
                 if self.press.is_none() && self.drag.is_none() {
@@ -975,8 +1048,9 @@ impl Dock {
                     self.press = None;
                     self.finish_drag(drag)
                 } else if let Some(press) = self.press.take() {
-                    if self.hit(&self.current_layout(), x, y) == Some(press.index) {
-                        self.click(press.index);
+                    let hit = self.hit(&self.current_layout(), x, y) == Some(press.index);
+                    if hit && self.click(press.index) {
+                        self.hop(self.items[press.index].key.clone());
                     }
                     None
                 } else {
@@ -1125,21 +1199,31 @@ impl Dock {
         action
     }
 
-    fn click(&mut self, index: usize) {
+    fn hop(&mut self, key: String) {
+        self.hop = Some(Hop {
+            key,
+            start: Instant::now(),
+            landed: 0,
+        });
+    }
+
+    // Returns true when a window opens or comes to the front
+    fn click(&mut self, index: usize) -> bool {
         let item = &self.items[index];
         let Kind::App { pinned, launch } = &item.kind else {
             if item.kind == Kind::Start {
                 sys::open_start();
             }
-            return;
+            return false;
         };
         if item.windows.is_empty() {
             let args = pinned.as_ref().and_then(|p| p.args.as_deref());
             log::info!("dock: launching {}", item.name);
-            if !sys::launch(launch, args) {
+            let launched = sys::launch(launch, args);
+            if !launched {
                 log::error!("failed to launch {}", launch.display());
             }
-            return;
+            return launched;
         }
         let foreground = sys::foreground_root();
         let active = foreground.is_some_and(|fg| item.windows.iter().any(|w| w.hwnd == fg));
@@ -1148,11 +1232,14 @@ impl Dock {
                 for window in item.windows.iter().filter(|w| !w.minimized) {
                     sys::minimize_window(window.hwnd);
                 }
+                false
             }
             (true, ClickAction::Activate) => {
-                if let Some(last) = item.windows.last().filter(|_| item.windows.len() > 1) {
+                let last = item.windows.last().filter(|_| item.windows.len() > 1);
+                if let Some(last) = last {
                     sys::activate_window(last.hwnd);
                 }
+                last.is_some()
             }
             (false, _) => {
                 let window = item
@@ -1161,6 +1248,7 @@ impl Dock {
                     .find(|w| !w.minimized)
                     .unwrap_or(&item.windows[0]);
                 sys::activate_window(window.hwnd);
+                true
             }
         }
     }
@@ -1282,6 +1370,23 @@ mod tests {
         assert_eq!(expand_env(r"%VERRE_NOPE%\a.exe"), r"%VERRE_NOPE%\a.exe");
         assert_eq!(expand_env("100% sure"), "100% sure");
         assert_eq!(expand_env("plain"), "plain");
+    }
+
+    #[test]
+    fn hop_lands_when_the_window_is_open() {
+        let hop = || Hop {
+            key: String::new(),
+            start: Instant::now(),
+            landed: 0,
+        };
+        assert!(hop().goes_on(0, true));
+        assert!(!hop().goes_on(1, true));
+        let mut waiting = hop();
+        assert!(waiting.goes_on(1, false));
+        assert!(waiting.goes_on(1, true));
+        assert!(!waiting.goes_on(2, true));
+        assert!(!hop().goes_on(MAX_HOPS, false));
+        assert_eq!((hop_lift(0.0), hop_lift(1.5)), (0.0, 1.0));
     }
 
     #[test]
