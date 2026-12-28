@@ -12,7 +12,7 @@ use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::Shell::{ABN_FULLSCREENAPP, ABN_POSCHANGED};
 
 use crate::control_center::Status;
-use crate::sys::{self, Event, MenuItem, Monitor, Network};
+use crate::sys::{self, Event, MenuItem, Monitor, MouseBattery, Network};
 use crate::ShellError;
 
 const BAR_CLASS: &str = "VerreMenuBar";
@@ -24,6 +24,8 @@ const ITEM_PADDING: f32 = 8.0;
 const ICON_WIDTH: f32 = 30.0;
 const HIDE_DELAY_MS: u32 = 350;
 const REVEAL_DELAY_MS: u32 = 250;
+const MOUSE_GLYPH: &str = "\u{E962}";
+const MOUSE_MINUTES: u32 = 5;
 // Leaves the caption buttons of maximised windows free, wider than three Windows 11 buttons
 const CORNER: f32 = 150.0;
 
@@ -41,6 +43,7 @@ enum Item {
     App,
     Wifi,
     Battery,
+    MouseBattery,
     Volume,
     ControlCenter,
     Tray,
@@ -246,6 +249,8 @@ pub struct MenuBar {
     clock: String,
     network: Network,
     battery: Option<sys::Battery>,
+    mouse: Option<sys::Battery>,
+    mouse_wait: u32,
     volume: Option<sys::Volume>,
     descriptions: HashMap<PathBuf, Option<String>>,
 }
@@ -278,10 +283,13 @@ impl MenuBar {
             clock: String::new(),
             network: sys::network(),
             battery: sys::battery(),
+            mouse: None,
+            mouse_wait: 0,
             descriptions: HashMap::new(),
         };
         bar.update_foreground();
         bar.update_clock();
+        bar.update_mouse();
         bar.place();
         log::info!("menu bar shown");
         Ok(bar)
@@ -298,6 +306,8 @@ impl MenuBar {
         self.appearance = config.appearance.clone();
         self.dark = theme::is_dark(self.appearance.theme);
         self.update_clock();
+        self.mouse_wait = 0;
+        self.update_mouse();
         if height_changed {
             self.place();
         }
@@ -370,6 +380,34 @@ impl MenuBar {
         self.paint();
     }
 
+    // Runs with the clock, so the mouse costs no wakeup of its own
+    fn update_mouse(&mut self) {
+        if !self.config.show_mouse_battery {
+            return;
+        }
+        if self.mouse_wait == 0 {
+            self.mouse_wait = MOUSE_MINUTES;
+            sys::read_mouse_battery();
+        }
+        self.mouse_wait -= 1;
+    }
+
+    fn mouse_changed(&mut self, state: MouseBattery) {
+        let mouse = match state {
+            MouseBattery::Missing => None,
+            MouseBattery::Level(battery) => Some(battery),
+            // Keep the last level while the mouse sleeps and ask again with the next minute
+            MouseBattery::Asleep => {
+                self.mouse_wait = 0;
+                self.mouse
+            }
+        };
+        if mouse != self.mouse {
+            self.mouse = mouse;
+            self.paint();
+        }
+    }
+
     pub fn handle(&mut self, event: Event, owner: HWND) -> Option<Action> {
         match event {
             Event::BarPaint => self.paint(),
@@ -395,7 +433,11 @@ impl MenuBar {
                 self.dark = theme::is_dark(self.appearance.theme);
                 self.paint();
             }
-            Event::ClockTick => self.update_clock(),
+            Event::ClockTick => {
+                self.update_clock();
+                self.update_mouse();
+            }
+            Event::MouseBattery(state) => self.mouse_changed(state),
             Event::BarHover(inside) if self.config.auto_hide => {
                 let timer_window = self.screens[0].window.window();
                 match (inside, self.revealed) {
@@ -500,6 +542,14 @@ impl MenuBar {
             push_right(
                 Item::Battery,
                 self.factory.text_width(&self.fonts.text, &label) + 40.0,
+                &mut items,
+            );
+        }
+        if let Some(mouse) = self.mouse.filter(|_| self.config.show_mouse_battery) {
+            let label = format!("{}%", mouse.percent);
+            push_right(
+                Item::MouseBattery,
+                self.factory.text_width(&self.fonts.text, &label) + ICON_WIDTH,
                 &mut items,
             );
         }
@@ -657,6 +707,21 @@ impl MenuBar {
                     self.draw_battery(canvas, rect, battery, palette);
                 }
             }
+            Item::MouseBattery => {
+                if let Some(mouse) = self.mouse {
+                    let color = match mouse {
+                        _ if mouse.charging => palette.charging,
+                        _ if mouse.percent <= 20 => palette.warning,
+                        _ => palette.text,
+                    };
+                    let split = rect.left + ICON_WIDTH - ITEM_PADDING;
+                    let icon = Rect::new(rect.left, rect.top, split, rect.bottom);
+                    canvas.text(&self.fonts.icons, MOUSE_GLYPH, icon, color);
+                    let label = Rect::new(split, rect.top, rect.right - ITEM_PADDING, rect.bottom);
+                    let text = format!("{}%", mouse.percent);
+                    shadowed(canvas, &self.fonts.text, &text, label, palette);
+                }
+            }
             Item::Tray => {
                 let s = 3.5;
                 canvas.polyline(
@@ -759,7 +824,7 @@ impl MenuBar {
                     screen.origin.0 + (rect.center().0 * scale) as i32,
                 ))
             }
-            Item::App => {}
+            Item::App | Item::MouseBattery => {}
         }
         None
     }
