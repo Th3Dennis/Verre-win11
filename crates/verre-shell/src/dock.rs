@@ -398,6 +398,7 @@ pub struct Dock {
     magnify: f32,
     shown: f32,
     reveal: bool,
+    start_open: bool,
     press: Option<Press>,
     drag: Option<Drag>,
     hop: Option<Hop>,
@@ -450,6 +451,7 @@ impl Dock {
             magnify: 0.0,
             shown: if auto_hide { 0.0 } else { 1.0 },
             reveal: !auto_hide,
+            start_open: false,
             press: None,
             drag: None,
             hop: None,
@@ -946,7 +948,8 @@ impl Dock {
         } else {
             0.0
         };
-        let shown = if self.reveal || self.drag.is_some() {
+        let with_start = self.start_open && self.config.show_with_start;
+        let shown = if self.reveal || with_start || self.drag.is_some() {
             1.0
         } else {
             0.0
@@ -1033,9 +1036,15 @@ impl Dock {
         match event {
             Event::WindowsChanged => self.refresh(),
             Event::DisplayChanged => self.place(),
-            Event::Foreground if self.config.display == DockDisplay::Active => {
-                if self.drag.is_none() && self.target_monitor() != self.monitor {
+            Event::Foreground => {
+                let active = self.config.display == DockDisplay::Active;
+                if active && self.drag.is_none() && self.target_monitor() != self.monitor {
                     self.place();
+                }
+                let start_open = sys::start_menu_open();
+                if start_open != self.start_open {
+                    self.start_open = start_open;
+                    self.kick();
                 }
             }
             Event::ThemeChanged => {

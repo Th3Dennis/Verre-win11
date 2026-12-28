@@ -331,6 +331,14 @@ impl App {
                     "Automatically hide and show the dock",
                     &mut dock.auto_hide,
                 );
+                ui.add_enabled_ui(dock.auto_hide, |ui| {
+                    theme.divider(ui);
+                    changed |= theme.toggle_row(
+                        ui,
+                        "Show the dock with the Start menu",
+                        &mut dock.show_with_start,
+                    );
+                });
                 theme.divider(ui);
                 theme.row(ui, "Display", |ui| {
                     egui::ComboBox::from_id_salt("dock_display")

@@ -51,6 +51,7 @@ struct Shell {
     taskbar: taskbar::Taskbar,
     tray: sys::Tray,
     window: sys::MessageWindow,
+    _foreground: sys::ForegroundHook,
 }
 
 impl Shell {
@@ -489,6 +490,7 @@ pub fn run(config_path: &Path, config: Config) -> Result<(), ShellError> {
         taskbar: taskbar::Taskbar::default(),
         tray,
         window,
+        _foreground: sys::ForegroundHook::install(),
     };
     shell.apply();
     log::info!("shell started");

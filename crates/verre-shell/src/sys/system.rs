@@ -97,6 +97,14 @@ pub fn foreground_window() -> Option<ForegroundWindow> {
     }
 }
 
+// Pressing the Windows key may put the search app in front instead, it draws the search box of the Start menu
+pub fn start_menu_open() -> bool {
+    foreground_window()
+        .and_then(|window| window.path)
+        .and_then(|path| Some(path.file_name()?.to_ascii_lowercase()))
+        .is_some_and(|name| name == "startmenuexperiencehost.exe" || name == "searchhost.exe")
+}
+
 // Display of the app in front; the desktop, the taskbar and our own windows do not count
 pub fn foreground_monitor() -> Option<super::Monitor> {
     // SAFETY: queries on a window handle that may vanish fail harmlessly.
