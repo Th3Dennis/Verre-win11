@@ -7,12 +7,12 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{SHAppBarMessage, APPBARDATA};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW,
-    GetWindowThreadProcessId, IsWindow, PostMessageW, RegisterClassExW, RegisterWindowMessageW,
-    SendMessageTimeoutW, SendNotifyMessageW, SetWindowPos, HICON, HWND_BOTTOM, HWND_BROADCAST,
-    HWND_TOPMOST, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WINDOWPOS,
-    WM_ACTIVATEAPP, WM_COMMAND, WM_CONTEXTMENU, WM_COPYDATA, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_USER, WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_CHILD,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetWindowThreadProcessId, IsWindow, KillTimer, PostMessageW, RegisterClassExW,
+    RegisterWindowMessageW, SendMessageTimeoutW, SendNotifyMessageW, SetTimer, SetWindowPos, HICON,
+    HWND_BOTTOM, HWND_BROADCAST, HWND_TOPMOST, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, WINDOWPOS, WM_ACTIVATEAPP, WM_COMMAND, WM_CONTEXTMENU, WM_COPYDATA, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WM_USER, WM_WINDOWPOSCHANGING,
+    WNDCLASSEXW, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use super::apps::{app_icon, icon_pixels, Icon};
@@ -31,6 +31,9 @@ const NIF_GUID: u32 = 0x20;
 const NIS_HIDDEN: u32 = 0x1;
 const NIN_SELECT: u32 = WM_USER;
 const FALLBACK_SIZE: u32 = 48;
+const COLLECT_TIMER: usize = 1;
+const QUIET_MS: u32 = 500;
+const COLLECT_MS: u32 = 1500;
 
 // NOTIFYICONDATAW as Shell_NotifyIcon sends it to the tray, handles truncated to 32 bits
 #[repr(C)]
@@ -150,9 +153,19 @@ impl TrayIcon {
     }
 }
 
+// Apps are asked for their icons once our AppBar messages have settled, and none are sent until they answered.
+// The host steps back for those messages, and icons sent in that moment would go straight to Explorer.
+#[derive(Clone, Copy, PartialEq)]
+enum Collect {
+    Settling,
+    Asked { place_later: bool },
+    Done,
+}
+
 thread_local! {
     static ICONS: RefCell<Vec<TrayIcon>> = RefCell::default();
     static HOST: Cell<Option<HWND>> = const { Cell::new(None) };
+    static COLLECT: Cell<Collect> = const { Cell::new(Collect::Done) };
 }
 
 pub fn tray_icons() -> Vec<TrayIcon> {
@@ -258,6 +271,10 @@ extern "system" fn tray_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                     )
                 };
                 let accepted = forward(hwnd, msg, wparam, lparam).0 != 0;
+                // Explorer may raise its taskbar over us here, and apps that replace their icon send the new one next
+                if matches!(COLLECT.get(), Collect::Asked { .. }) {
+                    set_order(hwnd, HWND_TOPMOST);
+                }
                 return LRESULT(handle_tray(&data, accepted) as isize);
             }
             forward(hwnd, msg, wparam, lparam)
@@ -267,6 +284,25 @@ extern "system" fn tray_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             // SAFETY: WM_WINDOWPOSCHANGING passes a writable WINDOWPOS.
             let pos = unsafe { &mut *(lparam.0 as *mut WINDOWPOS) };
             pos.flags &= !windows::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW;
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == COLLECT_TIMER => {
+            // SAFETY: stops the timer of our own window.
+            let _ = unsafe { KillTimer(Some(hwnd), COLLECT_TIMER) };
+            match COLLECT.get() {
+                Collect::Settling => {
+                    COLLECT.set(Collect::Asked { place_later: false });
+                    set_collect_timer(hwnd, COLLECT_MS);
+                    broadcast_taskbar_created();
+                }
+                Collect::Asked { place_later } => {
+                    COLLECT.set(Collect::Done);
+                    if place_later {
+                        push_event(Event::DisplayChanged);
+                    }
+                }
+                Collect::Done => {}
+            }
             LRESULT(0)
         }
         WM_COPYDATA | WM_ACTIVATEAPP | WM_COMMAND => forward(hwnd, msg, wparam, lparam),
@@ -349,7 +385,8 @@ impl TrayHost {
         let host = Self { hwnd };
         HOST.set(Some(hwnd));
         host.raise();
-        broadcast_taskbar_created();
+        COLLECT.set(Collect::Settling);
+        set_collect_timer(hwnd, QUIET_MS);
         log::info!("tray host started");
         Ok(host)
     }
@@ -358,6 +395,20 @@ impl TrayHost {
     pub fn raise(&self) {
         set_order(self.hwnd, HWND_TOPMOST);
     }
+}
+
+fn set_collect_timer(host: HWND, delay: u32) {
+    // SAFETY: sets a timer on our own window, an existing one starts over.
+    unsafe { SetTimer(Some(host), COLLECT_TIMER, delay, None) };
+}
+
+// Whether the bars have to wait with placing themselves again, a DisplayChanged event follows then
+pub fn hold_placement() -> bool {
+    let hold = matches!(COLLECT.get(), Collect::Asked { .. });
+    if hold {
+        COLLECT.set(Collect::Asked { place_later: true });
+    }
+    hold
 }
 
 fn set_order(hwnd: HWND, after: HWND) {
@@ -377,6 +428,9 @@ pub fn appbar_message(message: u32, data: &mut APPBARDATA) -> usize {
     let result = unsafe { SHAppBarMessage(message, data) };
     if let Some(host) = host {
         set_order(host, HWND_TOPMOST);
+        if COLLECT.get() == Collect::Settling {
+            set_collect_timer(host, QUIET_MS);
+        }
     }
     result
 }
@@ -384,6 +438,7 @@ pub fn appbar_message(message: u32, data: &mut APPBARDATA) -> usize {
 impl Drop for TrayHost {
     fn drop(&mut self) {
         HOST.set(None);
+        COLLECT.set(Collect::Done);
         // SAFETY: destroys our own window, its child goes with it.
         let _ = unsafe { DestroyWindow(self.hwnd) };
         ICONS.with_borrow_mut(Vec::clear);

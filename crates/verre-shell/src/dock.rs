@@ -999,7 +999,7 @@ impl Dock {
             }
             Input::Timer(_) | Input::Key(_) | Input::Deactivated => {}
             Input::AppBar { notification, flag } => match notification {
-                ABN_POSCHANGED => self.place(),
+                ABN_POSCHANGED if !sys::hold_placement() => self.place(),
                 ABN_FULLSCREENAPP => self.window.set_topmost(!flag),
                 _ => {}
             },

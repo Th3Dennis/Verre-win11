@@ -379,7 +379,7 @@ impl MenuBar {
                 notification,
                 flag,
             } => match notification {
-                ABN_POSCHANGED => self.place(),
+                ABN_POSCHANGED if !sys::hold_placement() => self.place(),
                 ABN_FULLSCREENAPP => {
                     if let Some(screen) = self.screens.iter().find(|s| s.hwnd() == bar) {
                         // Explorer tells every bar, only the display with the full screen app steps back

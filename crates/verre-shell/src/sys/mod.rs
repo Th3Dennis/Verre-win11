@@ -24,7 +24,7 @@ pub use network::{network, network_name, Network, NetworkWatcher};
 pub use system::*;
 pub use taskbar::*;
 pub use tray::Tray;
-pub use tray_host::{cursor_point, tray_icons, TrayHost, TrayIcon};
+pub use tray_host::{cursor_point, hold_placement, tray_icons, TrayHost, TrayIcon};
 pub use web::http_get;
 pub use window::{
     create_panel_window, create_tray_panel_window, create_widget_window, focus_window,

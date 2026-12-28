@@ -3,7 +3,7 @@
 ## 0.2.5
 
 - The panel with the background apps has no gaps any more. An app that registers without an icon, like Corsair iCUE after Verre started, shows the icon of its exe.
-- Apps that do not add their icon again after Verre started, like Logitech G HUB and Windows Security, are in the panel too.
+- Apps that were running before Verre, like Discord, Logitech G HUB and Windows Security, are no longer missing from the panel.
 - That panel is nearly opaque, so widget text behind it no longer shows through.
 
 ## 0.2.4
