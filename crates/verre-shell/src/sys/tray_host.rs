@@ -552,7 +552,11 @@ mod tests {
         let mut nid: NotifyIconData = unsafe { std::mem::zeroed() };
         nid.flags = NIF_MESSAGE | NIF_TIP;
         nid.callback = 5;
-        for (slot, unit) in nid.tip.iter_mut().zip("\r\n G HUB \r\nbattery".encode_utf16()) {
+        for (slot, unit) in nid
+            .tip
+            .iter_mut()
+            .zip("\r\n G HUB \r\nbattery".encode_utf16())
+        {
             *slot = unit;
         }
         let mut icon = TrayIcon {
