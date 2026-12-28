@@ -53,6 +53,7 @@ const WINDOWS_CHANGED: u32 = WM_APP + 8;
 const CONTROLS_CHANGED: u32 = WM_APP + 9;
 const WIDGETS_READY: u32 = WM_APP + 10;
 const MOUSE_BATTERY: u32 = WM_APP + 11;
+const FRAME: u32 = WM_APP + 12;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 const MK_CONTROL_FLAG: usize = 0x8;
 pub const CLOCK_TIMER: usize = 1;
@@ -377,7 +378,7 @@ extern "system" fn surface_wndproc<const KIND: u8>(
             Some(Input::Menu { x, y })
         }
         WM_CAPTURECHANGED => Some(Input::CaptureLost),
-        WM_TIMER => Some(Input::Timer(wparam.0)),
+        WM_TIMER | FRAME => Some(Input::Timer(wparam.0)),
         APPBAR_CALLBACK => Some(Input::AppBar {
             notification: wparam.0 as u32,
             flag: lparam.0 != 0,
@@ -593,6 +594,12 @@ pub fn create_dock_window(class: &str) -> Result<OwnedWindow> {
     )
     .inspect(|hwnd| allow_from_explorer(*hwnd, APPBAR_CALLBACK))
     .map(OwnedWindow)
+}
+
+pub fn post_frame(hwnd: isize, timer: usize) {
+    let hwnd = HWND(hwnd as *mut _);
+    // SAFETY: posting a private message with plain integers, safe from any thread.
+    let _ = unsafe { PostMessageW(Some(hwnd), FRAME, WPARAM(timer), LPARAM(0)) };
 }
 
 fn post_to_main(msg: u32) {

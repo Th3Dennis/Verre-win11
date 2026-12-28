@@ -21,12 +21,11 @@ const DOCK_CLASS: &str = "VerreDock";
 const TEXT_FONTS: [&str; 2] = ["Segoe UI Variable Text", "Segoe UI"];
 const ANIM_TIMER: usize = 1;
 const HIDE_TIMER: usize = 2;
-const FRAME_MS: u32 = 15;
 const HIDE_DELAY_MS: u32 = 400;
 const PIN_REFRESH: Duration = Duration::from_secs(5);
 const MAGNIFY_SECS: f32 = 0.12;
 const SLIDE_SECS: f32 = 0.2;
-const HOP_SECS: f32 = 0.45;
+const HOP_SECS: f32 = 0.55;
 const HOP_HEIGHT: f32 = 7.0;
 const MAX_HOPS: u32 = 3;
 const MIN_FRAME: Duration = Duration::from_millis(8);
@@ -150,9 +149,9 @@ fn approach(current: f32, target: f32, step: f32) -> f32 {
     }
 }
 
+// Leaves the ground and lands without a jolt
 fn hop_lift(laps: f32) -> f32 {
-    let t = laps.fract();
-    4.0 * t * (1.0 - t)
+    (PI * laps).sin().powi(2)
 }
 
 fn smoothstep(t: f32) -> f32 {
@@ -402,7 +401,7 @@ pub struct Dock {
     press: Option<Press>,
     drag: Option<Drag>,
     hop: Option<Hop>,
-    animating: bool,
+    frames: Option<sys::FrameClock>,
     last_tick: Instant,
     last_render: Instant,
     visible: bool,
@@ -454,7 +453,7 @@ impl Dock {
             press: None,
             drag: None,
             hop: None,
-            animating: false,
+            frames: None,
             last_tick: Instant::now(),
             last_render: Instant::now(),
             visible: false,
@@ -823,7 +822,7 @@ impl Dock {
                         }
                         _ => 0.0,
                     };
-                    let rect = slot.rect;
+                    let rect = self.sharp(slot.rect);
                     let rect =
                         Rect::new(rect.left, rect.top - lift, rect.right, rect.bottom - lift);
                     self.draw_icon(canvas, item, rect, 1.0);
@@ -843,7 +842,12 @@ impl Dock {
             let y = drag.y.clamp(LABEL_HEIGHT + half, height - half);
             let rect = Rect::new(x - half, y - half, x + half, y + half);
             let item = &self.items[drag.index];
-            self.draw_icon(canvas, item, rect, if drag.out { 0.5 } else { 1.0 });
+            self.draw_icon(
+                canvas,
+                item,
+                self.sharp(rect),
+                if drag.out { 0.5 } else { 1.0 },
+            );
             if drag.out {
                 self.draw_label(canvas, "Remove", rect, width, palette);
             }
@@ -911,7 +915,7 @@ impl Dock {
             .and_then(|p| self.bitmaps.get(p))
             .and_then(Option::as_ref);
         match bitmap {
-            Some(bitmap) => canvas.bitmap(bitmap, self.sharp(rect), opacity),
+            Some(bitmap) => canvas.bitmap(bitmap, rect, opacity),
             None => {
                 let size = rect.width();
                 let color = if self.dark { 0.45 } else { 0.7 };
@@ -963,16 +967,17 @@ impl Dock {
     }
 
     fn start_timer(&mut self) {
-        if !self.animating {
-            self.animating = true;
+        if self.frames.is_none() {
             self.last_tick = Instant::now();
-            self.window.window().set_timer(ANIM_TIMER, FRAME_MS);
+            self.frames = sys::FrameClock::start(self.window.window().hwnd(), ANIM_TIMER)
+                .inspect_err(|e| log::error!("dock animation failed: {e}"))
+                .ok();
         }
     }
 
     // A fast mouse reports up to 1000 moves a second, so moves within one frame are drawn together by the timer
     fn kick_move(&mut self) {
-        if self.last_render.elapsed() < MIN_FRAME {
+        if self.frames.is_some() || self.last_render.elapsed() < MIN_FRAME {
             self.start_timer();
         } else {
             self.kick();
@@ -999,10 +1004,12 @@ impl Dock {
             hidden || !hop.goes_on(hop.laps() as u32, open)
         });
         if self.magnify == magnify && self.shown == shown && self.hop.is_none() {
-            self.animating = false;
-            self.window.window().kill_timer(ANIM_TIMER);
+            self.frames = None;
         }
         self.render();
+        if let Some(frames) = &self.frames {
+            frames.frame_done();
+        }
     }
 
     fn dips(&self, x: i32, y: i32) -> (f32, f32) {
@@ -1244,11 +1251,8 @@ impl Dock {
         if item.windows.is_empty() {
             let args = pinned.as_ref().and_then(|p| p.args.as_deref());
             log::info!("dock: launching {}", item.name);
-            let launched = sys::launch(launch, args);
-            if !launched {
-                log::error!("failed to launch {}", launch.display());
-            }
-            return launched;
+            sys::launch(launch, args);
+            return true;
         }
         let foreground = sys::foreground_root();
         let active = foreground.is_some_and(|fg| item.windows.iter().any(|w| w.hwnd == fg));
@@ -1342,9 +1346,7 @@ impl Dock {
         match choice {
             MENU_OPEN => {
                 let args = pinned.as_ref().and_then(|p| p.args.as_deref());
-                if !sys::launch(launch, args) {
-                    log::error!("failed to launch {}", launch.display());
-                }
+                sys::launch(launch, args);
             }
             MENU_PIN => {
                 let mut list = self.pins();
@@ -1426,7 +1428,7 @@ mod tests {
         assert!(waiting.goes_on(1, true));
         assert!(!waiting.goes_on(2, true));
         assert!(!hop().goes_on(MAX_HOPS, false));
-        assert_eq!((hop_lift(0.0), hop_lift(1.5)), (0.0, 1.0));
+        assert_eq!((hop_lift(0.0), hop_lift(0.5)), (0.0, 1.0));
     }
 
     #[test]

@@ -41,7 +41,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::window::notify_foreground_changed;
 
 pub fn init_com() {
-    // SAFETY: initialises COM for the UI thread once at startup.
+    // SAFETY: initialises COM once on the calling thread.
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
 }
 
