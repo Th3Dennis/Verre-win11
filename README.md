@@ -14,7 +14,7 @@
 
 ![Windows 11 desktop with the Verre menu bar, widgets, settings and dock](docs/images/desktop.jpg)
 
-Verre (French for glass) puts a see-through menu bar at the top of the screen and a dock at the bottom, and hides the Windows taskbar while it runs. It is a single Rust executable of about 4 MB that uses no CPU when idle and around 30 MB of memory. Turn it off or quit it and your normal taskbar is back.
+Verre (French for glass) puts a see-through menu bar at the top of the screen and a dock at the bottom, and hides the Windows taskbar while it runs. It is a single Rust executable of under 5 MB that uses next to no CPU when idle and 30 to 35 MB of memory. Turn it off or quit it and your normal taskbar is back.
 
 > Verre is young software. If the taskbar ever stays hidden, run **Restore Windows taskbar** from the Start menu.
 
@@ -25,15 +25,16 @@ Verre (French for glass) puts a see-through menu bar at the top of the screen an
 ![Dock with magnified icons and running indicators](docs/images/dock.png)
 
 - Shows the apps pinned to your Windows taskbar plus everything that is running
-- Icons grow under the mouse, dots mark running apps
+- Icons grow under the mouse and hop lightly when a click opens an app, dots mark running apps
 - Drag to reorder, drag out to remove, right click for the window list and Quit
 - Hides itself and slides up when the mouse touches the bottom edge, or stays visible if you prefer
 
 ### Menu bar
 
 - Name of the app in front, Wi-Fi, sound, battery, date and time
-- Background apps behind an arrow: every tray icon with its name on hover, left and right click as usual
+- Background apps behind an arrow: every tray icon with its name on hover, left and right click as usual, drag to reorder them
 - Wi-Fi, sound and battery each open a small panel of their own
+- Battery of a Razer DeathAdder V4 Pro mouse, read directly from the mouse
 - System menu with sleep, restart, shut down, lock and log out
 - On every display, see-through over the desktop
 - Can hide itself: windows then use the full height, the bar slides in when the mouse rests at the top edge, with a glass background and clear of the window buttons
