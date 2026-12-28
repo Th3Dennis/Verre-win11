@@ -3,7 +3,7 @@
 ## 0.2.8
 
 - Sharper icons in the dock. Windows enlarged a small version of many icons, now the largest one is loaded and shrunk to the exact size. Icons are drawn on whole pixels.
-- Large icons in the background apps panel are shrunk the same way.
+- Icons in the background apps panel are drawn in the size apps make them for, as in the Windows taskbar, and large ones are shrunk the same way.
 
 ## 0.2.7
 
