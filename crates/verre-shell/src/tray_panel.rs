@@ -235,16 +235,17 @@ impl TrayPanel {
         let tint = self.appearance.tint_opacity.clamp(0.0, 1.0);
         let white = |a| Color::rgba(1.0, 1.0, 1.0, a);
         let black = |a| Color::rgba(0.0, 0.0, 0.0, a);
+        // Nearly opaque, widget text behind the panel would show between the icons
         let (base, rim, text, highlight) = if dark {
             (
-                Color::rgba(0.11, 0.11, 0.13, 0.62 + 0.3 * tint),
+                Color::rgba(0.11, 0.11, 0.13, 0.88 + 0.12 * tint),
                 white(0.3),
                 white(0.9),
                 white(0.14),
             )
         } else {
             (
-                Color::rgba(0.95, 0.95, 0.96, 0.66 + 0.25 * tint),
+                Color::rgba(0.95, 0.95, 0.96, 0.9 + 0.1 * tint),
                 white(0.85),
                 black(0.85),
                 black(0.08),
