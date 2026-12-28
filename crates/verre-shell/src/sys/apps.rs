@@ -52,7 +52,6 @@ pub struct AppWindow {
     pub hwnd: HWND,
     pub path: PathBuf,
     pub title: String,
-    pub minimized: bool,
 }
 
 unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -164,13 +163,7 @@ impl WindowTracker {
                     }
                 };
                 seen.insert(hwnd.0 as isize, ());
-                Some(AppWindow {
-                    hwnd,
-                    path,
-                    title,
-                    // SAFETY: plain query on a window handle.
-                    minimized: unsafe { IsIconic(hwnd) }.as_bool(),
-                })
+                Some(AppWindow { hwnd, path, title })
             })
             .collect();
         self.paths.retain(|hwnd, _| seen.contains_key(hwnd));

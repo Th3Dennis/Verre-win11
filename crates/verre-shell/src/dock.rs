@@ -397,6 +397,7 @@ pub struct Dock {
     hover: Option<(f32, f32)>,
     magnify: f32,
     shown: f32,
+    lowered: f32,
     reveal: bool,
     start_open: bool,
     press: Option<Press>,
@@ -450,6 +451,7 @@ impl Dock {
             hover: None,
             magnify: 0.0,
             shown: if auto_hide { 0.0 } else { 1.0 },
+            lowered: 0.0,
             reveal: !auto_hide,
             start_open: false,
             press: None,
@@ -678,7 +680,7 @@ impl Dock {
         self.metrics.layout(
             &self.slots(),
             width,
-            height - MARGIN + offset,
+            height - MARGIN * (1.0 - smoothstep(self.lowered)) + offset,
             self.hover.map(|(x, _)| x),
             self.magnify,
         )
@@ -942,14 +944,26 @@ impl Dock {
         }
     }
 
+    fn with_start(&self) -> bool {
+        self.start_open && self.config.show_with_start && self.config.auto_hide
+    }
+
+    // The Start menu ends just above the bottom edge and covers the dock there, so it moves down to the edge
+    fn lowered_target(&self) -> f32 {
+        if self.with_start() {
+            1.0
+        } else {
+            0.0
+        }
+    }
+
     fn targets(&self) -> (f32, f32) {
         let magnify = if self.config.magnification && self.hover.is_some() {
             1.0
         } else {
             0.0
         };
-        let with_start = self.start_open && self.config.show_with_start;
-        let shown = if self.reveal || with_start || self.drag.is_some() {
+        let shown = if self.reveal || self.with_start() || self.drag.is_some() {
             1.0
         } else {
             0.0
@@ -962,8 +976,13 @@ impl Dock {
         if !sys::motion_allowed(self.appearance.reduce_motion) {
             self.magnify = magnify;
             self.shown = shown;
+            self.lowered = self.lowered_target();
             self.hop = None;
-        } else if magnify != self.magnify || shown != self.shown || self.hop.is_some() {
+        } else if magnify != self.magnify
+            || shown != self.shown
+            || self.lowered != self.lowered_target()
+            || self.hop.is_some()
+        {
             self.start_timer();
         }
         self.render();
@@ -998,6 +1017,8 @@ impl Dock {
         let (magnify, shown) = self.targets();
         self.magnify = approach(self.magnify, magnify, dt / MAGNIFY_SECS);
         self.shown = approach(self.shown, shown, dt / SLIDE_SECS);
+        let lowered = self.lowered_target();
+        self.lowered = approach(self.lowered, lowered, dt / SLIDE_SECS);
         let hidden = self.shown <= 0.0;
         let items = &self.items;
         self.hop.take_if(|hop| {
@@ -1006,7 +1027,8 @@ impl Dock {
                 .any(|i| i.key == hop.key && !i.windows.is_empty());
             hidden || !hop.goes_on(hop.laps() as u32, open)
         });
-        if self.magnify == magnify && self.shown == shown && self.hop.is_none() {
+        let settled = self.magnify == magnify && self.shown == shown && self.lowered == lowered;
+        if settled && self.hop.is_none() {
             self.frames = None;
         }
         self.render();
@@ -1265,9 +1287,8 @@ impl Dock {
         }
         let foreground = sys::foreground_root();
         // Windows can keep a window in front after it was minimized, the next click has to bring it back
-        let active = foreground.is_some_and(|fg| {
-            item.windows.iter().any(|w| w.hwnd == fg) && !sys::is_minimized(fg)
-        });
+        let active = foreground
+            .is_some_and(|fg| item.windows.iter().any(|w| w.hwnd == fg) && !sys::is_minimized(fg));
         match (active, self.config.foreground_click) {
             (true, ClickAction::Minimize) => {
                 let open = |w: &&AppWindow| !sys::is_minimized(w.hwnd);
