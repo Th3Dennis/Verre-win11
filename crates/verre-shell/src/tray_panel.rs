@@ -14,7 +14,8 @@ const PANEL_CLASS: &str = "VerreTrayPanel";
 const TEXT_FONTS: [&str; 2] = ["Segoe UI Variable Text", "Segoe UI"];
 const COLUMNS: usize = 6;
 const CELL: f32 = 36.0;
-const ICON: f32 = 20.0;
+// The size apps make their tray icons for
+const ICON: f32 = 16.0;
 const PAD: f32 = 10.0;
 const LABEL: f32 = 26.0;
 const DROP: f32 = 6.0;
@@ -353,12 +354,13 @@ impl TrayPanel {
                 }
             }
         }
+        let icon_px = (ICON * scale).round();
         if let (Some(target), true) = (&panel.target, panel.bitmaps.is_empty()) {
             panel.bitmaps = panel
                 .icons
                 .iter()
                 .map(|icon| {
-                    let i = icon.icon.as_ref()?;
+                    let i = icon.icon.as_ref()?.shrunk(icon_px as u32);
                     target
                         .target()
                         .bitmap(&i.bgra, i.width, i.height)
@@ -410,8 +412,11 @@ impl TrayPanel {
                     1.0,
                     rim,
                 );
-                let draw = |bitmap: &Bitmap, (cx, cy): (f32, f32), half: f32, opacity: f32| {
-                    let rect = Rect::new(cx - half, cy - half, cx + half, cy + half);
+                // On whole pixels, in between them the icons would get blurry
+                let draw = |bitmap: &Bitmap, (cx, cy): (f32, f32), opacity: f32| {
+                    let edge = |center: f32| (center * scale - icon_px / 2.0).round() / scale;
+                    let (left, top, size) = (edge(cx), edge(cy), icon_px / scale);
+                    let rect = Rect::new(left, top, left + size, top + size);
                     canvas.bitmap(bitmap, rect, opacity);
                 };
                 for (i, bitmap) in panel.bitmaps.iter().enumerate() {
@@ -432,7 +437,7 @@ impl TrayPanel {
                     if let Some(bitmap) = bitmap {
                         let dragged = panel.drag.is_some_and(|d| d.index == i);
                         let opacity = if dragged { 0.3 } else { 1.0 };
-                        draw(bitmap, cell.center(), ICON / 2.0, opacity);
+                        draw(bitmap, cell.center(), opacity);
                     }
                 }
                 let line = Rect::new(PAD, height - PAD - LABEL, width - PAD, height - PAD);
@@ -441,10 +446,10 @@ impl TrayPanel {
                     .drag
                     .and_then(|d| Some((d, panel.bitmaps.get(d.index)?.as_ref()?)));
                 if let Some((drag, bitmap)) = dragged {
-                    let half = ICON * 0.6;
+                    let half = ICON / 2.0;
                     let x = drag.x.clamp(half, width - half);
                     let y = drag.y.clamp(half, height - half);
-                    draw(bitmap, (x, y), half, 1.0);
+                    draw(bitmap, (x, y), 1.0);
                 }
             })
         });

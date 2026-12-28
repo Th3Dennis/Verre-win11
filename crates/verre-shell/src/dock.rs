@@ -822,13 +822,30 @@ impl Dock {
         }
     }
 
+    // An icon in its full size goes on whole pixels, in between them it would get blurry
+    fn sharp(&self, rect: Rect) -> Rect {
+        let scale = self.scale();
+        let size = self.icon_px as f32;
+        if (rect.width() * scale - size).abs() >= 1.0 {
+            return rect;
+        }
+        let left = (rect.left * scale).round();
+        let top = (rect.bottom * scale).round() - size;
+        Rect::new(
+            left / scale,
+            top / scale,
+            (left + size) / scale,
+            (top + size) / scale,
+        )
+    }
+
     fn draw_icon(&self, canvas: &Canvas, item: &Item, rect: Rect, opacity: f32) {
         let bitmap = item
             .icon_path()
             .and_then(|p| self.bitmaps.get(p))
             .and_then(Option::as_ref);
         match bitmap {
-            Some(bitmap) => canvas.bitmap(bitmap, rect, opacity),
+            Some(bitmap) => canvas.bitmap(bitmap, self.sharp(rect), opacity),
             None => {
                 let size = rect.width();
                 let color = if self.dark { 0.45 } else { 0.7 };
