@@ -12,9 +12,9 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-![Menu bar with calendar and weather widgets on the desktop](docs/images/desktop.png)
+![Windows 11 desktop with the Verre menu bar, widgets, settings and dock](docs/images/desktop.jpg)
 
-Verre (French for glass) puts a see-through menu bar at the top of the screen and a dock at the bottom, and hides the Windows taskbar while it runs. It is a single Rust executable of about 4 MB that uses no CPU when idle. Turn it off or quit it and your normal taskbar is back.
+Verre (French for glass) puts a see-through menu bar at the top of the screen and a dock at the bottom, and hides the Windows taskbar while it runs. It is a single Rust executable of about 4 MB that uses no CPU when idle and around 30 MB of memory. Turn it off or quit it and your normal taskbar is back.
 
 > Verre is young software. If the taskbar ever stays hidden, run **Restore Windows taskbar** from the Start menu.
 
@@ -32,9 +32,13 @@ Verre (French for glass) puts a see-through menu bar at the top of the screen an
 ### Menu bar
 
 - Name of the app in front, Wi-Fi, sound, battery, date and time
-- Tray icons of other apps behind an arrow, with left and right click as usual
+- Background apps behind an arrow: every tray icon with its name on hover, left and right click as usual
+- Wi-Fi, sound and battery each open a small panel of their own
 - System menu with sleep, restart, shut down, lock and log out
-- On every display, and can hide itself until you reach the top edge
+- On every display, see-through over the desktop
+- Can hide itself: windows then use the full height, the bar slides in when the mouse rests at the top edge, with a glass background and clear of the window buttons
+
+![Background apps panel under the menu bar](docs/images/background-apps.png)
 
 ### Control Centre
 
@@ -49,12 +53,13 @@ Verre (French for glass) puts a see-through menu bar at the top of the screen an
 ### Widgets
 
 - Calendar and weather on the desktop, below all windows
-- Drag them anywhere, resize them with `Ctrl` and the mouse wheel
+- Drag each one where you want it, resize them with `Ctrl` and the mouse wheel
+- Lock them with a right click, then the mouse goes through to the desktop
 - Forecasts come from [Open-Meteo](https://open-meteo.com) without an account; only the coordinates of your city are sent
 
 ## Settings
 
-![Verre settings, Appearance page](docs/images/settings.png)
+![Verre settings, Widgets page](docs/images/settings.png)
 
 Each part can be switched off on its own. Theme, accent colour, glass tint, corner radius, text size and motion apply live.
 
@@ -75,7 +80,7 @@ To remove Verre, uninstall it from Windows Settings > Apps. That restores the ta
 | Command | Effect |
 |---|---|
 | `verre.exe` | Start Verre |
-| `verre.exe --settings` | Open the settings |
+| `verre.exe --settings [page]` | Open the settings, optionally on a page such as `dock` or `widgets` |
 | `verre.exe --restore` | Restore the Windows taskbar and exit |
 | `verre.exe --quit` | Quit the running instance |
 | `verre.exe --uninstall` | Quit, restore the taskbar and remove autostart (used by the uninstaller) |
