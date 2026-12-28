@@ -15,7 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-use super::apps::{icon_pixels, Icon};
+use super::apps::{app_icon, icon_pixels, Icon};
 use super::window::{push_event, set_self_broadcast, Event};
 
 const TRAY_DATA: usize = 1;
@@ -30,6 +30,7 @@ const NIF_STATE: u32 = 0x8;
 const NIF_GUID: u32 = 0x20;
 const NIS_HIDDEN: u32 = 0x1;
 const NIN_SELECT: u32 = WM_USER;
+const FALLBACK_SIZE: u32 = 48;
 
 // NOTIFYICONDATAW as Shell_NotifyIcon sends it to the tray, handles truncated to 32 bits
 #[repr(C)]
@@ -157,7 +158,15 @@ thread_local! {
 pub fn tray_icons() -> Vec<TrayIcon> {
     ICONS.with_borrow_mut(|icons| {
         icons.retain(TrayIcon::alive);
-        icons.iter().filter(|i| !i.hidden).cloned().collect()
+        // Asked to register again, iCUE sends no icon and counts on Explorer still having it
+        for icon in icons.iter_mut().filter(|i| !i.hidden && i.icon.is_none()) {
+            icon.icon = app_icon(icon.owner(), FALLBACK_SIZE);
+        }
+        icons
+            .iter()
+            .filter(|i| !i.hidden && i.icon.is_some())
+            .cloned()
+            .collect()
     })
 }
 

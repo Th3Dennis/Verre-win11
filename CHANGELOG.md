@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.5
+
+- The panel with the background apps has no gaps any more. An app that registers without an icon, like Corsair iCUE after Verre started, shows the icon of its exe.
+- That panel is nearly opaque, so widget text behind it no longer shows through.
+
 ## 0.2.4
 
 - A hiding menu bar slides in only after the mouse rests at the top edge for a moment, never while a mouse button is held, and never in the top right corner above the caption buttons of maximised windows. It hides again faster.

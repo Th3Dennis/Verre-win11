@@ -24,12 +24,12 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, EnumWindows, FindWindowExW, GetAncestor, GetClassNameW, GetDesktopWindow,
     GetForegroundWindow, GetIconInfo, GetTopWindow, GetWindow, GetWindowLongW, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, LoadIconW, PostMessageW,
     PrivateExtractIconsW, SetForegroundWindow, ShowWindowAsync, CHILDID_SELF, EVENT_OBJECT_CLOAKED,
     EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_UNCLOAKED,
-    GA_PARENT, GA_ROOTOWNER, GWL_EXSTYLE, GW_HWNDNEXT, GW_OWNER, HICON, ICONINFO, OBJID_WINDOW,
-    SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
-    WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    GA_PARENT, GA_ROOTOWNER, GWL_EXSTYLE, GW_HWNDNEXT, GW_OWNER, HICON, ICONINFO, IDI_APPLICATION,
+    OBJID_WINDOW, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 use verre_core::shortcut;
@@ -459,6 +459,17 @@ pub fn icon(path: &Path, size: u32) -> Option<Icon> {
         None
     };
     own.or_else(|| helper_icon(path, size))
+}
+
+// The icon of the app a window belongs to, or the generic Windows app icon
+pub fn app_icon(hwnd: HWND, size: u32) -> Option<Icon> {
+    process_path(window_pid(hwnd))
+        .and_then(|path| icon(&path, size))
+        .or_else(|| {
+            // SAFETY: loads a shared system icon that must not be destroyed.
+            let generic = unsafe { LoadIconW(None, IDI_APPLICATION) }.ok()?;
+            icon_pixels(generic)
+        })
 }
 
 // Without the invisible borders, those of a maximised window reach onto the next display
