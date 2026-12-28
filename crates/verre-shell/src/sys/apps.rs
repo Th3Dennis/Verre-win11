@@ -5,7 +5,9 @@ use std::process::Command;
 
 use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, SIZE, WPARAM};
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
     BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP,
@@ -459,7 +461,22 @@ pub fn icon(path: &Path, size: u32) -> Option<Icon> {
     own.or_else(|| helper_icon(path, size))
 }
 
-// Whether a visible window of another app overlaps rect, the desktop and shell windows do not count
+// Without the invisible borders, those of a maximised window reach onto the next display
+fn visible_bounds(hwnd: HWND, bounds: &mut RECT) -> bool {
+    // SAFETY: bounds is a valid RECT as DWMWA_EXTENDED_FRAME_BOUNDS expects.
+    unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            bounds as *mut RECT as *mut _,
+            size_of::<RECT>() as u32,
+        )
+        .or_else(|_| GetWindowRect(hwnd, bounds))
+        .is_ok()
+    }
+}
+
+// Whether a visible window of another app overlaps rect, the desktop, shell windows and invisible overlays do not count
 pub fn window_under(rect: RECT) -> bool {
     let own = std::process::id();
     // SAFETY: walks the top level z order, queries on vanished windows fail harmlessly.
@@ -473,7 +490,8 @@ pub fn window_under(rect: RECT) -> bool {
                 && IsWindowVisible(current).as_bool()
                 && !IsIconic(current).as_bool()
                 && !is_cloaked(current)
-                && GetWindowRect(current, &mut bounds).is_ok();
+                && GetWindowLongW(current, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 == 0
+                && visible_bounds(current, &mut bounds);
             if candidate
                 && bounds.left < rect.right
                 && bounds.right > rect.left
