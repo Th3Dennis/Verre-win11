@@ -120,14 +120,13 @@ fn app_key(path: &Path) -> String {
     path.to_string_lossy().to_lowercase()
 }
 
-// Discord, Slack and others pin an Update.exe that starts the app from a versioned folder next to it
+// Discord, Slack and others pin a small starter next to the versioned app-1.2.3 folder the app runs from
 fn starts_app(pinned: &str, running: &str) -> bool {
     pinned == running
         || pinned
-            .strip_suffix("update.exe")
-            .filter(|dir| dir.ends_with('\\'))
-            .and_then(|dir| running.strip_prefix(dir))
-            .is_some_and(|rest| rest.starts_with("app-"))
+            .rsplit_once('\\')
+            .and_then(|(dir, _)| running.strip_prefix(dir)?.strip_prefix(r"\app-"))
+            .is_some_and(|version| version.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 fn is_shortcut(path: &Path) -> bool {
@@ -1402,6 +1401,11 @@ mod tests {
     fn updater_pins_match_the_running_app() {
         let pinned = r"c:\apps\discord\update.exe";
         assert!(starts_app(pinned, r"c:\apps\discord\app-1.0.9\discord.exe"));
+        let starter = r"c:\apps\discord\discord.exe";
+        assert!(starts_app(
+            starter,
+            r"c:\apps\discord\app-1.0.9\discord.exe"
+        ));
         assert!(!starts_app(pinned, r"c:\apps\slack\app-4.1\slack.exe"));
         assert!(!starts_app(pinned, r"c:\apps\discord\tool.exe"));
         assert!(starts_app(r"c:\a.exe", r"c:\a.exe"));
