@@ -25,7 +25,7 @@ Verre (French for glass) puts a see-through menu bar at the top of the screen an
 ![Dock with magnified icons and running indicators](docs/images/dock.png)
 
 - Shows the apps pinned to your Windows taskbar plus everything that is running
-- Icons grow under the mouse and bounce with a springy jump when a click opens an app, dots mark running apps
+- Icons grow under the mouse and make one soft hop when a click opens an app, dots mark running apps
 - Drag to reorder, drag out to remove, right click for the window list and Quit
 - Hides itself and slides up when the mouse touches the bottom edge or the Start menu opens, or stays visible if you prefer
 

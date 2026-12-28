@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.12
+
+- Calmer click animation in the dock: the icon makes one soft move up and back to its place, without crouching, rebounds or repeated jumps.
+
 ## 0.2.11
 
 - Dock icons jump with a spring: they crouch, leap up, flatten a little when they land and rebound before they rest. While an app is still starting the icon keeps jumping, up to six times.

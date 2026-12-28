@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use verre_core::bounce::{Bounce, Pose};
 use verre_core::config::{
     Appearance, ClickAction, Config, Dock as DockConfig, DockDisplay, PinnedApp,
 };
@@ -26,7 +25,8 @@ const HIDE_DELAY_MS: u32 = 400;
 const PIN_REFRESH: Duration = Duration::from_secs(5);
 const MAGNIFY_SECS: f32 = 0.12;
 const SLIDE_SECS: f32 = 0.2;
-const JUMP_HEIGHT: f32 = 0.45;
+const HOP_SECS: f32 = 0.45;
+const HOP_HEIGHT: f32 = 0.2;
 const MIN_FRAME: Duration = Duration::from_millis(8);
 const DRAG_THRESHOLD: f32 = 5.0;
 const LABEL_HEIGHT: f32 = 34.0;
@@ -148,15 +148,13 @@ fn approach(current: f32, target: f32, step: f32) -> f32 {
     }
 }
 
-// Squashed and stretched from the ground up, wider when flat, and never above the window
-fn posed(icon: Rect, pose: Pose) -> Rect {
-    let (cx, _) = icon.center();
-    let size = icon.width();
-    let half = size * (1.0 + pose.squash * 0.7) / 2.0;
-    let height = size * (1.0 - pose.squash);
-    let room = (icon.bottom - size * 1.06).max(0.0);
-    let bottom = icon.bottom - pose.lift * (size * JUMP_HEIGHT).min(room);
-    Rect::new(cx - half, bottom - height, cx + half, bottom)
+// One soft move up and back to rest, quicker on the way up
+fn hop_lift(t: f32) -> f32 {
+    (PI * t.clamp(0.0, 1.0).powf(0.75)).sin().powi(2)
+}
+
+fn raised(rect: Rect, lift: f32) -> Rect {
+    Rect::new(rect.left, rect.top - lift, rect.right, rect.bottom - lift)
 }
 
 fn smoothstep(t: f32) -> f32 {
@@ -362,12 +360,11 @@ struct Drag {
 struct Hop {
     key: String,
     start: Instant,
-    bounce: Bounce,
 }
 
 impl Hop {
-    fn secs(&self) -> f32 {
-        self.start.elapsed().as_secs_f32()
+    fn progress(&self) -> f32 {
+        self.start.elapsed().as_secs_f32() / HOP_SECS
     }
 }
 
@@ -819,11 +816,7 @@ impl Dock {
                 Kind::Start => self.draw_start(canvas, slot.rect),
                 Kind::App { .. } if !dragged => {
                     let rect = self.sharp(slot.rect);
-                    let rect = match self.hop.as_ref().filter(|hop| hop.key == item.key) {
-                        Some(hop) => posed(rect, hop.bounce.pose(hop.secs())),
-                        None => rect,
-                    };
-                    self.draw_icon(canvas, item, rect, 1.0);
+                    self.draw_icon(canvas, item, raised(rect, self.lift(item)), 1.0);
                 }
                 Kind::App { .. } => {}
             }
@@ -854,13 +847,19 @@ impl Dock {
         if let Some((x, y)) = self.hover {
             if let Some(index) = self.hit(layout, x, y) {
                 let item = &self.items[index];
-                // The icon jumps right through where the label sits
-                if self.hop.as_ref().is_some_and(|hop| hop.key == item.key) {
-                    return;
-                }
-                self.draw_label(canvas, &item.name, layout.slots[index].rect, width, palette);
+                let icon = raised(layout.slots[index].rect, self.lift(item));
+                self.draw_label(canvas, &item.name, icon, width, palette);
             }
         }
+    }
+
+    // Capped so the label above a raised icon still fits into the window
+    fn lift(&self, item: &Item) -> f32 {
+        let height = (self.metrics.icon * HOP_HEIGHT).min(self.metrics.inset + 2.0);
+        self.hop
+            .as_ref()
+            .filter(|hop| hop.key == item.key)
+            .map_or(0.0, |hop| hop_lift(hop.progress()) * height)
     }
 
     fn draw_label(&self, canvas: &Canvas, text: &str, icon: Rect, width: f32, palette: &Palette) {
@@ -1018,13 +1017,7 @@ impl Dock {
         let lowered = self.lowered_target();
         self.lowered = approach(self.lowered, lowered, dt / SLIDE_SECS);
         let hidden = self.shown <= 0.0;
-        let items = &self.items;
-        self.hop.take_if(|hop| {
-            let open = items
-                .iter()
-                .any(|i| i.key == hop.key && !i.windows.is_empty());
-            hidden || !hop.bounce.advance(hop.secs(), open)
-        });
+        self.hop.take_if(|hop| hidden || hop.progress() >= 1.0);
         let settled = self.magnify == magnify && self.shown == shown && self.lowered == lowered;
         if settled && self.hop.is_none() {
             self.frames = None;
@@ -1264,7 +1257,6 @@ impl Dock {
         self.hop = Some(Hop {
             key,
             start: Instant::now(),
-            bounce: Bounce::default(),
         });
     }
 
@@ -1444,6 +1436,14 @@ mod tests {
         assert!(!starts_app(pinned, r"c:\apps\discord\tool.exe"));
         assert!(starts_app(r"c:\a.exe", r"c:\a.exe"));
         assert!(!starts_app("", r"c:\a.exe"));
+    }
+
+    #[test]
+    fn hop_starts_and_ends_at_rest() {
+        assert_eq!(hop_lift(0.0), 0.0);
+        assert!(hop_lift(1.0) < 1e-6);
+        assert!(hop_lift(0.4) > 0.99);
+        assert!(hop_lift(0.01) < 0.01 && hop_lift(0.99) < 0.01);
     }
 
     #[test]
