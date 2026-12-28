@@ -1,5 +1,4 @@
-// Order of the tray icons, kept as a list of keys: the GUID of an icon, or the path of its app and its id.
-// Ids and paths can change with a restart or an update of the app, then the file name finds the entry again.
+// Keys are the GUID of an icon or app path and id, when those changed the file name finds the entry
 
 pub fn key(path: &str, id: u32) -> String {
     format!("{}|{id}", path.to_lowercase())
@@ -14,12 +13,10 @@ fn file_name(key: &str) -> Option<&str> {
 fn entries(order: &[String], keys: &[String]) -> Vec<Option<usize>> {
     let mut used = vec![false; order.len()];
     let mut found = vec![None; keys.len()];
-    let same = |a: &String, b: &String| a == b;
-    let same_file = |a: &String, b: &String| {
-        let name = file_name(a);
-        name.is_some() && name == file_name(b)
-    };
-    let passes: [&dyn Fn(&String, &String) -> bool; 2] = [&same, &same_file];
+    let passes: [fn(&str, &str) -> bool; 2] = [
+        |a, b| a == b,
+        |a, b| file_name(a).is_some() && file_name(a) == file_name(b),
+    ];
     for matches in passes {
         for (key, entry) in keys.iter().zip(&mut found) {
             if entry.is_none() {
