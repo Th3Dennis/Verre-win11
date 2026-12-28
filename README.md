@@ -27,7 +27,7 @@ Verre (French for glass) puts a see-through menu bar at the top of the screen an
 - Shows the apps pinned to your Windows taskbar plus everything that is running
 - Icons grow under the mouse and hop lightly when a click opens an app, dots mark running apps
 - Drag to reorder, drag out to remove, right click for the window list and Quit
-- Hides itself and slides up when the mouse touches the bottom edge, or stays visible if you prefer
+- Hides itself and slides up when the mouse touches the bottom edge or the Start menu opens, or stays visible if you prefer
 
 ### Menu bar
 
