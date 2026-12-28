@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.10
+
+- A hidden dock comes up together with the Start menu and goes away with it. It sits at the bottom edge then, so the Start menu does not cover it. It can be switched off in the settings.
+- Dock animations run in step with the display instead of a coarse 15 ms timer, and the icon hop starts and lands softly.
+- Starting an app from the dock no longer holds up the animation.
+- A window minimized with a click in the dock always comes back with the next click.
+
 ## 0.2.9
 
 - The menu bar shows the battery level of a Razer DeathAdder V4 Pro, red from 20 % down and green while charging. Verre asks the mouse itself every five minutes together with the clock, no other app is needed. It can be switched off in the settings.

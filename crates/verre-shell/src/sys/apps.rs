@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::thread;
 
 use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, SIZE, WPARAM};
@@ -13,13 +14,13 @@ use windows::Win32::Graphics::Gdi::{
     BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ,
+    CoCreateInstance, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ,
 };
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::{SendInput, INPUT, VK_LWIN, VK_MENU};
 use windows::Win32::UI::Shell::{
-    IShellItem, IShellItemImageFactory, IShellLinkW, SHCreateItemFromParsingName, ShellExecuteW,
-    ShellLink, SIIGBF_ICONONLY,
+    IShellItem, IShellItemImageFactory, IShellLinkW, SHCreateItemFromParsingName, ShellExecuteExW,
+    ShellLink, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SIIGBF_ICONONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, EnumWindows, FindWindowExW, GetAncestor, GetClassNameW, GetDesktopWindow,
@@ -51,7 +52,6 @@ pub struct AppWindow {
     pub hwnd: HWND,
     pub path: PathBuf,
     pub title: String,
-    pub minimized: bool,
 }
 
 unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -163,13 +163,7 @@ impl WindowTracker {
                     }
                 };
                 seen.insert(hwnd.0 as isize, ());
-                Some(AppWindow {
-                    hwnd,
-                    path,
-                    title,
-                    // SAFETY: plain query on a window handle.
-                    minimized: unsafe { IsIconic(hwnd) }.as_bool(),
-                })
+                Some(AppWindow { hwnd, path, title })
             })
             .collect();
         self.paths.retain(|hwnd, _| seen.contains_key(hwnd));
@@ -205,6 +199,11 @@ pub fn activate_window(hwnd: HWND) {
     }
 }
 
+pub fn is_minimized(hwnd: HWND) -> bool {
+    // SAFETY: plain query, false for a vanished window.
+    unsafe { IsIconic(hwnd) }.as_bool()
+}
+
 pub fn minimize_window(hwnd: HWND) {
     // SAFETY: asynchronous so a hung app cannot block the shell.
     let _ = unsafe { ShowWindowAsync(hwnd, SW_MINIMIZE) };
@@ -225,21 +224,30 @@ pub fn open_start() {
     };
 }
 
-pub fn launch(path: &Path, args: Option<&str>) -> bool {
+// Runs on its own thread, starting an app can block and would freeze the dock
+pub fn launch(path: &Path, args: Option<&str>) {
+    let path = path.to_owned();
     let args = args.map(HSTRING::from);
-    let args_ptr = args.as_ref().map_or(PCWSTR::null(), |a| PCWSTR(a.as_ptr()));
-    // SAFETY: all strings outlive the call.
-    let result = unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            &HSTRING::from(path.as_os_str()),
-            args_ptr,
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    result.0 as usize > 32
+    thread::spawn(move || {
+        super::init_com();
+        let file = HSTRING::from(path.as_os_str());
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOASYNC,
+            lpVerb: w!("open"),
+            lpFile: PCWSTR(file.as_ptr()),
+            lpParameters: args.as_ref().map_or(PCWSTR::null(), |a| PCWSTR(a.as_ptr())),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        // SAFETY: all strings outlive the call, COM is initialised on this thread and released after it.
+        unsafe {
+            if let Err(e) = ShellExecuteExW(&mut info) {
+                log::error!("failed to launch {}: {e}", path.display());
+            }
+            CoUninitialize();
+        }
+    });
 }
 
 fn read_shortcut(path: &Path) -> Option<shortcut::Shortcut> {
