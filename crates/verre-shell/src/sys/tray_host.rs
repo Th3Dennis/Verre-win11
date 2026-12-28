@@ -170,13 +170,18 @@ pub fn tray_icons() -> Vec<TrayIcon> {
     })
 }
 
-fn handle_tray(data: &TrayData) {
+// Returns whether the change succeeded. Refusing changes to unknown icons makes most apps add them again in full,
+// apps that only keep updating are taken from the update as long as Explorer accepted it and clicks can be passed on
+fn handle_tray(data: &TrayData, accepted: bool) -> bool {
     let nid = &data.nid;
     ICONS.with_borrow_mut(|icons| {
         let index = icons.iter().position(|i| i.matches(nid));
+        let complete =
+            nid.hwnd != 0 && nid.flags & NIF_MESSAGE != 0 && nid.flags & (NIF_ICON | NIF_TIP) != 0;
         match (data.message, index) {
             (NIM_ADD | NIM_MODIFY, Some(i)) => icons[i].update(nid),
-            (NIM_ADD, None) => {
+            (NIM_MODIFY, None) if !(accepted && complete) => return false,
+            (NIM_ADD | NIM_MODIFY, None) => {
                 let mut icon = TrayIcon {
                     hwnd: nid.hwnd as isize,
                     id: nid.id,
@@ -194,10 +199,11 @@ fn handle_tray(data: &TrayData) {
                 icons.remove(i);
             }
             (NIM_SETVERSION, Some(i)) => icons[i].version = nid.version,
-            _ => return,
+            _ => return true,
         }
         push_event(Event::TrayChanged);
-    });
+        index.is_some() || data.message != NIM_MODIFY
+    })
 }
 
 fn explorer_tray(own: HWND) -> Option<HWND> {
@@ -251,9 +257,8 @@ extern "system" fn tray_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                         len,
                     )
                 };
-                handle_tray(&data);
-                forward(hwnd, msg, wparam, lparam);
-                return LRESULT(1);
+                let accepted = forward(hwnd, msg, wparam, lparam).0 != 0;
+                return LRESULT(handle_tray(&data, accepted) as isize);
             }
             forward(hwnd, msg, wparam, lparam)
         }
@@ -393,4 +398,35 @@ pub fn cursor_point() -> (i32, i32) {
     // SAFETY: point is a valid out pointer.
     let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut point) };
     (point.x, point.y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn send(message: u32, id: u32, flags: u32, accepted: bool) -> bool {
+        // SAFETY: plain integers, all zero is a valid value.
+        let mut data: TrayData = unsafe { std::mem::zeroed() };
+        data.message = message;
+        data.nid.hwnd = 1;
+        data.nid.id = id;
+        data.nid.flags = flags;
+        handle_tray(&data, accepted)
+    }
+
+    #[test]
+    fn unknown_updates_are_refused_and_complete_ones_kept() {
+        let full = NIF_MESSAGE | NIF_TIP;
+        let count = || ICONS.with_borrow(Vec::len);
+        assert!(!send(NIM_MODIFY, 1, NIF_TIP, true));
+        assert!(!send(NIM_MODIFY, 1, full, false));
+        assert_eq!(count(), 0);
+        assert!(!send(NIM_MODIFY, 1, full, true));
+        assert_eq!(count(), 1);
+        assert!(send(NIM_MODIFY, 1, full, true));
+        assert!(send(NIM_ADD, 1, full, true));
+        assert_eq!(count(), 1);
+        assert!(send(NIM_DELETE, 1, 0, true));
+        assert_eq!(count(), 0);
+    }
 }
