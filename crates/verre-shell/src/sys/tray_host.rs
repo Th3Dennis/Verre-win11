@@ -15,7 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WNDCLASSEXW, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-use super::apps::{app_icon, icon_pixels, Icon};
+use super::apps::{app_icon, app_name, icon_pixels, Icon};
 use super::window::{push_event, set_self_broadcast, Event};
 
 const TRAY_DATA: usize = 1;
@@ -64,7 +64,7 @@ struct TrayData {
     nid: NotifyIconData,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct TrayIcon {
     hwnd: isize,
     id: u32,
@@ -72,7 +72,7 @@ pub struct TrayIcon {
     callback: u32,
     version: u32,
     hidden: bool,
-    pub tip: String,
+    tip: String,
     pub icon: Option<Icon>,
 }
 
@@ -93,12 +93,23 @@ impl TrayIcon {
         unsafe { IsWindow(Some(self.owner())) }.as_bool()
     }
 
-    fn update(&mut self, nid: &NotifyIconData) {
+    // The first line of the tooltip, or the name of the app when it has none
+    pub fn label(&self) -> String {
+        let line = self.tip.lines().map(str::trim).find(|l| !l.is_empty());
+        line.map(str::to_owned)
+            .or_else(|| app_name(self.owner()))
+            .unwrap_or_default()
+    }
+
+    // Returns whether anything changed, some apps send the same icon every second
+    fn update(&mut self, nid: &NotifyIconData) -> bool {
+        let before = self.clone();
         if nid.flags & NIF_MESSAGE != 0 {
             self.callback = nid.callback;
         }
         if nid.flags & NIF_ICON != 0 {
-            self.icon = icon_pixels(HICON(nid.icon as usize as *mut _));
+            let new = icon_pixels(HICON(nid.icon as usize as *mut _));
+            self.icon = new.or(self.icon.take());
         }
         if nid.flags & NIF_TIP != 0 {
             let len = nid
@@ -111,6 +122,7 @@ impl TrayIcon {
         if nid.flags & NIF_STATE != 0 && nid.state_mask & NIS_HIDDEN != 0 {
             self.hidden = nid.state & NIS_HIDDEN != 0;
         }
+        *self != before
     }
 
     // Sends what Explorer sends for a click, in the format the app asked for with NIM_SETVERSION
@@ -158,7 +170,7 @@ impl TrayIcon {
 #[derive(Clone, Copy, PartialEq)]
 enum Collect {
     Settling,
-    Asked { place_later: bool },
+    Asked { place_later: bool, again: bool },
     Done,
 }
 
@@ -166,6 +178,8 @@ thread_local! {
     static ICONS: RefCell<Vec<TrayIcon>> = RefCell::default();
     static HOST: Cell<Option<HWND>> = const { Cell::new(None) };
     static COLLECT: Cell<Collect> = const { Cell::new(Collect::Done) };
+    // Windows of apps that took their icon away or were refused while asked, and did not add one since
+    static MISSING: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn tray_icons() -> Vec<TrayIcon> {
@@ -183,16 +197,35 @@ pub fn tray_icons() -> Vec<TrayIcon> {
     })
 }
 
+fn note_missing(data: &TrayData) {
+    let hwnd = data.nid.hwnd as isize;
+    if hwnd == 0 || !matches!(COLLECT.get(), Collect::Asked { .. }) {
+        return;
+    }
+    let known = ICONS.with_borrow(|icons| icons.iter().any(|i| i.matches(&data.nid)));
+    MISSING.with_borrow_mut(|missing| match data.message {
+        NIM_ADD => missing.retain(|h| *h != hwnd),
+        NIM_DELETE if !missing.contains(&hwnd) => missing.push(hwnd),
+        NIM_MODIFY if !known && !missing.contains(&hwnd) => missing.push(hwnd),
+        _ => {}
+    });
+}
+
 // Returns whether the change succeeded. Refusing changes to unknown icons makes most apps add them again in full,
 // apps that only keep updating are taken from the update as long as Explorer accepted it and clicks can be passed on
 fn handle_tray(data: &TrayData, accepted: bool) -> bool {
     let nid = &data.nid;
+    note_missing(data);
     ICONS.with_borrow_mut(|icons| {
         let index = icons.iter().position(|i| i.matches(nid));
         let complete =
             nid.hwnd != 0 && nid.flags & NIF_MESSAGE != 0 && nid.flags & (NIF_ICON | NIF_TIP) != 0;
         match (data.message, index) {
-            (NIM_ADD | NIM_MODIFY, Some(i)) => icons[i].update(nid),
+            (NIM_ADD | NIM_MODIFY, Some(i)) => {
+                if !icons[i].update(nid) {
+                    return true;
+                }
+            }
             (NIM_MODIFY, None) if !(accepted && complete) => return false,
             (NIM_ADD | NIM_MODIFY, None) => {
                 let mut icon = TrayIcon {
@@ -291,12 +324,30 @@ extern "system" fn tray_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             let _ = unsafe { KillTimer(Some(hwnd), COLLECT_TIMER) };
             match COLLECT.get() {
                 Collect::Settling => {
-                    COLLECT.set(Collect::Asked { place_later: false });
+                    COLLECT.set(Collect::Asked {
+                        place_later: false,
+                        again: false,
+                    });
                     set_collect_timer(hwnd, COLLECT_MS);
                     broadcast_taskbar_created();
                 }
-                Collect::Asked { place_later } => {
+                // Explorer can still get in front just when an app adds its icon, so ask those once more
+                Collect::Asked {
+                    place_later,
+                    again: false,
+                } if MISSING.with_borrow(|m| !m.is_empty()) => {
+                    COLLECT.set(Collect::Asked {
+                        place_later,
+                        again: true,
+                    });
+                    set_collect_timer(hwnd, COLLECT_MS);
+                    for window in MISSING.take() {
+                        send_taskbar_created(HWND(window as *mut _));
+                    }
+                }
+                Collect::Asked { place_later, .. } => {
                     COLLECT.set(Collect::Done);
+                    MISSING.take();
                     if place_later {
                         push_event(Event::DisplayChanged);
                     }
@@ -320,12 +371,16 @@ extern "system" fn notify_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 }
 
 fn broadcast_taskbar_created() {
-    // SAFETY: registers a well known message name and broadcasts it without waiting.
+    set_self_broadcast(true);
+    send_taskbar_created(HWND_BROADCAST);
+    set_self_broadcast(false);
+}
+
+fn send_taskbar_created(hwnd: HWND) {
+    // SAFETY: registers a well known message name and sends it without waiting, a vanished window is fine.
     unsafe {
         let msg = RegisterWindowMessageW(w!("TaskbarCreated"));
-        set_self_broadcast(true);
-        let _ = SendNotifyMessageW(HWND_BROADCAST, msg, WPARAM(0), LPARAM(0));
-        set_self_broadcast(false);
+        let _ = SendNotifyMessageW(hwnd, msg, WPARAM(0), LPARAM(0));
     }
 }
 
@@ -404,11 +459,14 @@ fn set_collect_timer(host: HWND, delay: u32) {
 
 // Whether the bars have to wait with placing themselves again, a DisplayChanged event follows then
 pub fn hold_placement() -> bool {
-    let hold = matches!(COLLECT.get(), Collect::Asked { .. });
-    if hold {
-        COLLECT.set(Collect::Asked { place_later: true });
-    }
-    hold
+    let Collect::Asked { again, .. } = COLLECT.get() else {
+        return false;
+    };
+    COLLECT.set(Collect::Asked {
+        place_later: true,
+        again,
+    });
+    true
 }
 
 fn set_order(hwnd: HWND, after: HWND) {
@@ -439,6 +497,7 @@ impl Drop for TrayHost {
     fn drop(&mut self) {
         HOST.set(None);
         COLLECT.set(Collect::Done);
+        MISSING.take();
         // SAFETY: destroys our own window, its child goes with it.
         let _ = unsafe { DestroyWindow(self.hwnd) };
         ICONS.with_borrow_mut(Vec::clear);
@@ -467,6 +526,48 @@ mod tests {
         data.nid.id = id;
         data.nid.flags = flags;
         handle_tray(&data, accepted)
+    }
+
+    #[test]
+    fn apps_without_a_new_icon_are_missing() {
+        let missing = || MISSING.with_borrow(Vec::len);
+        send(NIM_DELETE, 1, 0, true);
+        assert_eq!(missing(), 0);
+        COLLECT.set(Collect::Asked {
+            place_later: false,
+            again: false,
+        });
+        send(NIM_MODIFY, 1, NIF_TIP, true);
+        send(NIM_DELETE, 1, 0, true);
+        assert_eq!(missing(), 1);
+        send(NIM_ADD, 1, NIF_TIP, true);
+        assert_eq!(missing(), 0);
+        send(NIM_MODIFY, 1, NIF_TIP, true);
+        assert_eq!(missing(), 0);
+    }
+
+    #[test]
+    fn repeated_updates_change_nothing() {
+        // SAFETY: plain integers, all zero is a valid value.
+        let mut nid: NotifyIconData = unsafe { std::mem::zeroed() };
+        nid.flags = NIF_MESSAGE | NIF_TIP;
+        nid.callback = 5;
+        for (slot, unit) in nid.tip.iter_mut().zip("\r\n G HUB \r\nbattery".encode_utf16()) {
+            *slot = unit;
+        }
+        let mut icon = TrayIcon {
+            hwnd: 0,
+            id: 0,
+            guid: None,
+            callback: 0,
+            version: 0,
+            hidden: false,
+            tip: String::new(),
+            icon: None,
+        };
+        assert!(icon.update(&nid));
+        assert!(!icon.update(&nid));
+        assert_eq!(icon.label(), "G HUB");
     }
 
     #[test]
