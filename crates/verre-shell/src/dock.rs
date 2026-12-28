@@ -120,6 +120,16 @@ fn app_key(path: &Path) -> String {
     path.to_string_lossy().to_lowercase()
 }
 
+// Discord, Slack and others pin an Update.exe that starts the app from a versioned folder next to it
+fn starts_app(pinned: &str, running: &str) -> bool {
+    pinned == running
+        || pinned
+            .strip_suffix("update.exe")
+            .filter(|dir| dir.ends_with('\\'))
+            .and_then(|dir| running.strip_prefix(dir))
+            .is_some_and(|rest| rest.starts_with("app-"))
+}
+
 fn is_shortcut(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
@@ -542,13 +552,19 @@ impl Dock {
         let mut unpinned: Vec<Item> = Vec::new();
         for window in self.tracker.app_windows() {
             let key = app_key(&window.path);
-            if let Some(item) = items.iter_mut().find(|i| i.key == key) {
+            if let Some(item) = items.iter_mut().find(|i| starts_app(&i.key, &key)) {
                 item.windows.push(window);
             } else if let Some(item) = unpinned.iter_mut().find(|i| i.key == key) {
                 item.windows.push(window);
             } else {
+                // A sleeping Store app only shows its host, the title is the app name then
+                let name = if key.ends_with(r"\applicationframehost.exe") {
+                    window.title.clone()
+                } else {
+                    self.name_for(&window.path)
+                };
                 unpinned.push(Item {
-                    name: self.name_for(&window.path),
+                    name,
                     kind: Kind::App {
                         pinned: None,
                         launch: window.path.clone(),
@@ -677,6 +693,12 @@ impl Dock {
                 && y >= slot.rect.top
                 && y <= layout.panel.bottom
         })
+    }
+
+    // None outside the dock, Some(None) between the icons
+    fn hovered(&self) -> Option<Option<usize>> {
+        self.hover
+            .map(|(x, y)| self.hit(&self.current_layout(), x, y))
     }
 
     fn ensure_bitmaps(&mut self, target: &LayeredTarget) {
@@ -1024,11 +1046,15 @@ impl Dock {
         match input {
             Input::Move { x, y } => {
                 let (x, y) = self.dips(x, y);
+                let before = (self.hovered(), self.reveal);
                 self.hover = Some((x, y));
                 self.reveal = true;
                 self.window.window().kill_timer(HIDE_TIMER);
                 self.update_drag(x, y);
-                self.kick_move();
+                let follows_mouse = self.config.magnification || self.drag.is_some();
+                if follows_mouse || before != (self.hovered(), self.reveal) {
+                    self.kick_move();
+                }
             }
             Input::Leave => {
                 if self.press.is_none() && self.drag.is_none() {
@@ -1370,6 +1396,16 @@ mod tests {
         assert_eq!(expand_env(r"%VERRE_NOPE%\a.exe"), r"%VERRE_NOPE%\a.exe");
         assert_eq!(expand_env("100% sure"), "100% sure");
         assert_eq!(expand_env("plain"), "plain");
+    }
+
+    #[test]
+    fn updater_pins_match_the_running_app() {
+        let pinned = r"c:\apps\discord\update.exe";
+        assert!(starts_app(pinned, r"c:\apps\discord\app-1.0.9\discord.exe"));
+        assert!(!starts_app(pinned, r"c:\apps\slack\app-4.1\slack.exe"));
+        assert!(!starts_app(pinned, r"c:\apps\discord\tool.exe"));
+        assert!(starts_app(r"c:\a.exe", r"c:\a.exe"));
+        assert!(!starts_app("", r"c:\a.exe"));
     }
 
     #[test]

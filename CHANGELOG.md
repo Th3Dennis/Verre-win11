@@ -5,7 +5,9 @@
 - The menu bar shows the battery level of a Razer DeathAdder V4 Pro, red from 20 % down and green while charging. Verre asks the mouse itself every five minutes together with the clock, no other app is needed. It can be switched off in the settings.
 - A dock icon hops lightly when a click opens a window or brings it to the front. While an app is still starting it hops up to three times. "Reduce motion" and the Windows animation setting switch it off.
 - `verre.exe` has its own icon and name, so the settings window shows the Verre logo in the dock and "Verre" in the menu bar.
-- Moving a mouse with a high polling rate over the dock redraws it at most once per frame instead of on every report.
+- Moving the mouse over the dock redraws it at most once per frame instead of on every report. Without magnification it only redraws when the mouse reaches another icon.
+- Apps pinned through their updater, like Discord, no longer show up a second time while they run.
+- A sleeping Store app shows its own name in the dock instead of "Application Frame Host".
 
 ## 0.2.8
 
