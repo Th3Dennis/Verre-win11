@@ -73,8 +73,9 @@ impl Shell {
             | Event::WidgetZoom(_)
             | Event::WidgetMenu { .. } => self.widgets_event(event),
             Event::TrayChanged | Event::TrayPanel(_) => {
-                if let Some(panel) = &mut self.tray_panel {
-                    panel.handle(event);
+                let order = self.tray_panel.as_mut().and_then(|p| p.handle(event));
+                if let Some(order) = order {
+                    self.save_tray_order(order);
                 }
             }
             Event::Panel(_) | Event::ControlsChanged => {
@@ -259,6 +260,14 @@ impl Shell {
         self.reload();
         self.config.dock.pinned = pinned;
         self.config.dock.taskbar_pins = false;
+        if let Err(e) = self.config.save(&self.config_path) {
+            log::error!("failed to save config: {e}");
+        }
+    }
+
+    fn save_tray_order(&mut self, order: Vec<String>) {
+        self.reload();
+        self.config.menubar.tray_order = order;
         if let Err(e) = self.config.save(&self.config_path) {
             log::error!("failed to save config: {e}");
         }

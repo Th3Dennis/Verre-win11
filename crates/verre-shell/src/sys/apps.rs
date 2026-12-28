@@ -461,15 +461,19 @@ pub fn icon(path: &Path, size: u32) -> Option<Icon> {
     own.or_else(|| helper_icon(path, size))
 }
 
+pub fn app_path(hwnd: HWND) -> Option<PathBuf> {
+    process_path(window_pid(hwnd))
+}
+
 // The description in the exe of the app a window belongs to, or its file name
 pub fn app_name(hwnd: HWND) -> Option<String> {
-    let path = process_path(window_pid(hwnd))?;
+    let path = app_path(hwnd)?;
     file_description(&path).or_else(|| Some(path.file_stem()?.to_string_lossy().into_owned()))
 }
 
 // The icon of the app a window belongs to, or the generic Windows app icon
 pub fn app_icon(hwnd: HWND, size: u32) -> Option<Icon> {
-    process_path(window_pid(hwnd))
+    app_path(hwnd)
         .and_then(|path| icon(&path, size))
         .or_else(|| {
             // SAFETY: loads a shared system icon that must not be destroyed.

@@ -8,3 +8,4 @@ pub mod shortcut;
 pub mod taskbar_pins;
 pub mod taskbar_state;
 pub mod theme;
+pub mod tray_order;

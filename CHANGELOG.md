@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.7
+
+- The icons in the background apps panel can be sorted by dragging them. The order survives restarts of Verre and of the apps, new apps go to the end.
+
 ## 0.2.6
 
 - The name of an app in the background apps panel stays as long as the mouse is over its cell. Updates from other apps, some every second, used to clear it and made it flicker. Apps without a tooltip show their name, long ones are shortened.

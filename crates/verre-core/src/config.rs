@@ -77,6 +77,7 @@ pub struct MenuBar {
     pub clock_24h: bool,
     pub show_weekday: bool,
     pub show_date: bool,
+    pub tray_order: Vec<String>,
 }
 
 impl Default for MenuBar {
@@ -97,6 +98,7 @@ impl Default for MenuBar {
             clock_24h: true,
             show_weekday: true,
             show_date: true,
+            tray_order: Vec::new(),
         }
     }
 }
@@ -364,6 +366,7 @@ mod tests {
             path: "C:\\Windows\\notepad.exe".into(),
             args: Some("--x".into()),
         });
+        config.menubar.tray_order = vec![r"c:\app.exe|1".into()];
         config.appearance.theme = Theme::Dark;
         config.general.log_level = LevelFilter::Debug;
         config.save(&path).unwrap();

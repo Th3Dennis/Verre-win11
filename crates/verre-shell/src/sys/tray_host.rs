@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 
+use verre_core::tray_order;
 use windows::core::{w, Result, GUID, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
@@ -15,7 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WNDCLASSEXW, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-use super::apps::{app_icon, app_name, icon_pixels, Icon};
+use super::apps::{app_icon, app_name, app_path, icon_pixels, Icon};
 use super::window::{push_event, set_self_broadcast, Event};
 
 const TRAY_DATA: usize = 1;
@@ -91,6 +92,17 @@ impl TrayIcon {
     fn alive(&self) -> bool {
         // SAFETY: IsWindow accepts any handle value.
         unsafe { IsWindow(Some(self.owner())) }.as_bool()
+    }
+
+    // Names the icon across restarts of Verre and of the app
+    pub fn key(&self) -> String {
+        match self.guid {
+            Some(guid) => format!("{guid:?}").to_lowercase(),
+            None => {
+                let path = app_path(self.owner()).unwrap_or_default();
+                tray_order::key(&path.to_string_lossy(), self.id)
+            }
+        }
     }
 
     // The first line of the tooltip, or the name of the app when it has none
