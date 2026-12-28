@@ -1,5 +1,4 @@
 pub mod autostart;
-pub mod bounce;
 pub mod config;
 pub mod hotkey;
 pub mod ipc;
