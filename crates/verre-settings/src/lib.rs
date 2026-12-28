@@ -264,6 +264,10 @@ impl App {
                 let items = [
                     (&mut bar.show_wifi, "Wi-Fi"),
                     (&mut bar.show_battery, "Battery"),
+                    (
+                        &mut bar.show_mouse_battery,
+                        "Mouse battery (Razer DeathAdder V4 Pro)",
+                    ),
                     (&mut bar.show_volume, "Volume"),
                     (&mut bar.show_control_center, "Control Centre"),
                     (&mut bar.show_tray, "Background apps (arrow)"),

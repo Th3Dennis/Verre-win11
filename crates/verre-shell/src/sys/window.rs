@@ -39,6 +39,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_EXITSIZEMOVE, WM_MOUSEWHEEL, WM_NCRBUTTONUP, WM_WINDOWPOSCHANGING, WS_EX_TRANSPARENT,
 };
 
+use super::{Battery, MouseBattery};
+
 pub const TRAY_CALLBACK: u32 = WM_APP + 1;
 pub const TRAY_ICON_ID: usize = 1;
 pub const APPBAR_CALLBACK: u32 = WM_APP + 2;
@@ -50,6 +52,7 @@ const TASKBAR_SHOWN: u32 = WM_APP + 7;
 const WINDOWS_CHANGED: u32 = WM_APP + 8;
 const CONTROLS_CHANGED: u32 = WM_APP + 9;
 const WIDGETS_READY: u32 = WM_APP + 10;
+const MOUSE_BATTERY: u32 = WM_APP + 11;
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 const MK_CONTROL_FLAG: usize = 0x8;
 pub const CLOCK_TIMER: usize = 1;
@@ -98,6 +101,7 @@ pub enum Event {
     ThemeChanged,
     ClockTick,
     PowerChanged,
+    MouseBattery(MouseBattery),
     Foreground,
     NetworkChanged,
     VolumeChanged,
@@ -196,6 +200,14 @@ fn translate_main(msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<Event> {
         TASKBAR_SHOWN => Some(Event::TaskbarShown),
         CONTROLS_CHANGED => Some(Event::ControlsChanged),
         WIDGETS_READY => Some(Event::WidgetsReady),
+        MOUSE_BATTERY => Some(Event::MouseBattery(match wparam.0 {
+            0 => MouseBattery::Missing,
+            1 => MouseBattery::Asleep,
+            _ => MouseBattery::Level(Battery {
+                percent: lparam.0 as u8,
+                charging: wparam.0 == 3,
+            }),
+        })),
         WM_HOTKEY => Some(Event::Hotkey(wparam.0 as i32)),
         WINDOWS_CHANGED => {
             WINDOWS_PENDING.store(false, Ordering::Release);
@@ -584,15 +596,29 @@ pub fn create_dock_window(class: &str) -> Result<OwnedWindow> {
 }
 
 fn post_to_main(msg: u32) {
+    post_values(msg, 0, 0);
+}
+
+fn post_values(msg: u32, wparam: usize, lparam: isize) {
     let hwnd = MAIN_WINDOW.load(Ordering::Acquire);
     if hwnd != 0 {
-        // SAFETY: posting a parameterless private message, safe from any thread.
-        let _ = unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(0), LPARAM(0)) };
+        let hwnd = HWND(hwnd as *mut _);
+        // SAFETY: posting a private message with plain integers, safe from any thread.
+        let _ = unsafe { PostMessageW(Some(hwnd), msg, WPARAM(wparam), LPARAM(lparam)) };
     }
 }
 
 pub fn notify_network_changed() {
     post_to_main(NETWORK_CHANGED);
+}
+
+pub fn notify_mouse_battery(state: MouseBattery) {
+    let (kind, percent) = match state {
+        MouseBattery::Missing => (0, 0),
+        MouseBattery::Asleep => (1, 0),
+        MouseBattery::Level(b) => (2 + usize::from(b.charging), isize::from(b.percent)),
+    };
+    post_values(MOUSE_BATTERY, kind, percent);
 }
 
 pub fn notify_volume_changed() {
