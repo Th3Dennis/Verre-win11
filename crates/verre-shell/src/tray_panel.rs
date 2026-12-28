@@ -28,6 +28,9 @@ struct Panel {
     anchor: i32,
     icons: Vec<TrayIcon>,
     bitmaps: Vec<Option<Bitmap>>,
+    origin: (i32, i32),
+    // Screen position while the mouse is over the panel, decides which cell is lit after icons changed
+    mouse: Option<(i32, i32)>,
     hover: Option<usize>,
 }
 
@@ -98,6 +101,8 @@ impl TrayPanel {
             anchor,
             icons: Vec::new(),
             bitmaps: Vec::new(),
+            origin: (0, 0),
+            mouse: None,
             hover: None,
         });
         self.load_icons();
@@ -119,7 +124,6 @@ impl TrayPanel {
         let Some(panel) = &mut self.panel else { return };
         panel.icons = sys::tray_icons();
         panel.bitmaps.clear();
-        panel.hover = None;
     }
 
     pub fn handle(&mut self, event: Event) {
@@ -164,6 +168,7 @@ impl TrayPanel {
         match input {
             Input::Key(VK_ESCAPE) | Input::Deactivated => self.close(),
             Input::Move { x, y } => {
+                panel.mouse = Some((panel.origin.0 + x, panel.origin.1 + y));
                 let hover = Self::hit(panel, x, y);
                 if hover != panel.hover {
                     panel.hover = hover;
@@ -171,7 +176,7 @@ impl TrayPanel {
                 }
             }
             Input::Leave => {
-                panel.hover = None;
+                panel.mouse = None;
                 self.render();
             }
             Input::Up { x, y } | Input::Menu { x, y } => {
@@ -189,6 +194,20 @@ impl TrayPanel {
         }
     }
 
+    // Shortens text that is wider than the panel, it would be cut off on both sides otherwise
+    fn fitted(&self, mut text: String, width: f32) -> String {
+        if self.factory.text_width(&self.label, &text) <= width {
+            return text;
+        }
+        while text.pop().is_some() {
+            let short = format!("{}\u{2026}", text.trim_end());
+            if self.factory.text_width(&self.label, &short) <= width {
+                return short;
+            }
+        }
+        text
+    }
+
     fn render(&mut self) {
         let Some(mut panel) = self.panel.take() else {
             return;
@@ -203,6 +222,10 @@ impl TrayPanel {
         let left =
             (panel.anchor - size.0 as i32 / 2).clamp(monitor.left, monitor.right - size.0 as i32);
         let top = monitor.top + ((self.bar_height + DROP) * scale).round() as i32;
+        panel.origin = (left, top);
+        panel.hover = panel
+            .mouse
+            .and_then(|(x, y)| Self::hit(&panel, x - left, y - top));
         if panel.target.as_ref().is_some_and(|t| t.size() != size) {
             panel.target = None;
         }
@@ -254,14 +277,7 @@ impl TrayPanel {
         let radius = 14.0_f32.max(self.appearance.corner_radius as f32);
         let label = panel
             .hover
-            .map(|i| {
-                panel.icons[i]
-                    .tip
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .to_owned()
-            })
+            .map(|i| self.fitted(panel.icons[i].label(), width - PAD * 2.0))
             .unwrap_or_else(|| {
                 if panel.icons.is_empty() {
                     "No apps in the background".into()

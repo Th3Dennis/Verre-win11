@@ -34,7 +34,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use verre_core::shortcut;
 
-use super::system::{key, process_path, read_wide};
+use super::system::{file_description, key, process_path, read_wide};
 use super::window::notify_windows_changed;
 use crate::widgets::Frame;
 
@@ -286,7 +286,7 @@ fn com_shortcut_target(path: &Path) -> Option<PathBuf> {
     (len > 0).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..len])))
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Icon {
     pub bgra: Vec<u8>,
     pub width: u32,
@@ -459,6 +459,12 @@ pub fn icon(path: &Path, size: u32) -> Option<Icon> {
         None
     };
     own.or_else(|| helper_icon(path, size))
+}
+
+// The description in the exe of the app a window belongs to, or its file name
+pub fn app_name(hwnd: HWND) -> Option<String> {
+    let path = process_path(window_pid(hwnd))?;
+    file_description(&path).or_else(|| Some(path.file_stem()?.to_string_lossy().into_owned()))
 }
 
 // The icon of the app a window belongs to, or the generic Windows app icon

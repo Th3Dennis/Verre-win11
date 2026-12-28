@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.6
+
+- The name of an app in the background apps panel stays as long as the mouse is over its cell. Updates from other apps, some every second, used to clear it and made it flicker. Apps without a tooltip show their name, long ones are shortened.
+- An app whose icon still got lost when Verre started is asked for it once more.
+
 ## 0.2.5
 
 - The panel with the background apps has no gaps any more. An app that registers without an icon, like Corsair iCUE after Verre started, shows the icon of its exe.
