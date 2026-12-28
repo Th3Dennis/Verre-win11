@@ -358,7 +358,7 @@ impl TrayPanel {
                 .icons
                 .iter()
                 .map(|icon| {
-                    let i = icon.icon.as_ref()?;
+                    let i = icon.icon.as_ref()?.shrunk((ICON * scale).round() as u32);
                     target
                         .target()
                         .bitmap(&i.bgra, i.width, i.height)

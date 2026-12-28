@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.8
+
+- Sharper icons in the dock. Windows enlarged a small version of many icons, now the largest one is loaded and shrunk to the exact size. Icons are drawn on whole pixels.
+- Large icons in the background apps panel are shrunk the same way.
+
 ## 0.2.7
 
 - The icons in the background apps panel can be sorted by dragging them. The order survives restarts of Verre and of the apps, new apps go to the end.

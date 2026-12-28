@@ -293,6 +293,49 @@ pub struct Icon {
     pub height: u32,
 }
 
+impl Icon {
+    // Averages all pixels, drawing a large icon small would skip some of them
+    pub fn shrunk(&self, size: u32) -> Self {
+        let longest = self.width.max(self.height);
+        if longest <= size {
+            return self.clone();
+        }
+        let scaled = |side: u32| (side * size / longest).max(1);
+        let (width, height) = (scaled(self.width), scaled(self.height));
+        let turned = shrink_and_turn(&self.bgra, self.width as usize, width as usize);
+        Self {
+            bgra: shrink_and_turn(&turned, self.height as usize, height as usize),
+            width,
+            height,
+        }
+    }
+}
+
+// Shrinks each row to the new width and swaps rows and columns, so a second call does the other direction
+fn shrink_and_turn(bgra: &[u8], width: usize, to: usize) -> Vec<u8> {
+    let height = bgra.len() / 4 / width;
+    let step = width as f32 / to as f32;
+    let mut out = vec![0; to * height * 4];
+    for (y, row) in bgra.chunks_exact(width * 4).enumerate() {
+        for x in 0..to {
+            let (start, end) = (x as f32 * step, (x + 1) as f32 * step);
+            let mut sum = [0.0; 4];
+            let covered = start as usize..(end.ceil() as usize).min(width);
+            for from in covered {
+                let share = end.min(from as f32 + 1.0) - start.max(from as f32);
+                for (total, value) in sum.iter_mut().zip(&row[from * 4..]) {
+                    *total += share * f32::from(*value);
+                }
+            }
+            let at = (x * height + y) * 4;
+            for (value, total) in out[at..at + 4].iter_mut().zip(sum) {
+                *value = (total / step).round() as u8;
+            }
+        }
+    }
+    out
+}
+
 // Shell images come premultiplied, but some icons are not, and old ones have no alpha at all
 fn fix_alpha(bgra: &mut [u8]) {
     let pixels = bgra.as_chunks_mut::<4>().0;
@@ -371,6 +414,9 @@ pub fn icon_pixels(icon: HICON) -> Option<Icon> {
     }
 }
 
+// Windows takes the closest size and enlarges a smaller one, so ask for the largest and shrink it
+const LARGEST_ICON: u32 = 256;
+
 // Reads the icon straight from the exe resources, which keeps the heavy shell namespace DLLs out of the process
 fn exe_icon(path: &Path, index: i32, size: u32) -> Option<Icon> {
     let mut name = [0u16; 260];
@@ -385,8 +431,8 @@ fn exe_icon(path: &Path, index: i32, size: u32) -> Option<Icon> {
         let count = PrivateExtractIconsW(
             &name,
             index,
-            size as i32,
-            size as i32,
+            LARGEST_ICON as i32,
+            LARGEST_ICON as i32,
             Some(&mut icons),
             None,
             0,
@@ -401,7 +447,7 @@ fn exe_icon(path: &Path, index: i32, size: u32) -> Option<Icon> {
         if !info.hbmMask.is_invalid() {
             let _ = DeleteObject(info.hbmMask.into());
         }
-        bitmap_pixels(info.hbmColor)
+        bitmap_pixels(info.hbmColor).map(|icon| icon.shrunk(size))
     }
 }
 
@@ -594,6 +640,37 @@ impl Drop for WindowHooks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shrinking_averages_all_pixels() {
+        let icon = |bgra: Vec<u8>, width, height| Icon {
+            bgra,
+            width,
+            height,
+        };
+        let row = |a: u8, b: u8| [[a; 4], [a; 4], [b; 4], [b; 4]].concat();
+        let four = icon([row(0, 200), row(100, 40)].concat(), 4, 2).shrunk(2);
+        assert_eq!((four.width, four.height), (2, 1));
+        assert_eq!(four.bgra, [[50; 4], [120; 4]].concat());
+
+        let plain = icon(vec![90; 256 * 256 * 4], 256, 256).shrunk(72);
+        assert_eq!((plain.width, plain.height), (72, 72));
+        assert!(plain.bgra.iter().all(|v| *v == 90));
+        assert_eq!(plain.shrunk(100).width, 72);
+    }
+
+    #[test]
+    fn shrinking_keeps_the_orientation() {
+        let mut bgra = vec![0; 3 * 3 * 4];
+        bgra[4 * 2..4 * 3].fill(255);
+        let icon = Icon {
+            bgra,
+            width: 3,
+            height: 3,
+        };
+        let small = icon.shrunk(2).bgra;
+        assert!(small[4] > small[0] && small[4] > small[8] && small[4] > small[12]);
+    }
 
     #[test]
     fn fix_alpha_handles_opaque_and_straight_alpha() {
