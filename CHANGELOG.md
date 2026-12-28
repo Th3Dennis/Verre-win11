@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.11
+
+- Dock icons jump with a spring: they crouch, leap up, flatten a little when they land and rebound before they rest. While an app is still starting the icon keeps jumping, up to six times.
+
 ## 0.2.10
 
 - A hidden dock comes up together with the Start menu and goes away with it. It sits at the bottom edge then, so the Start menu does not cover it. It can be switched off in the settings.

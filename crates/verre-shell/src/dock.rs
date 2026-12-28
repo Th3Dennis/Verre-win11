@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use verre_core::bounce::{Bounce, Pose};
 use verre_core::config::{
     Appearance, ClickAction, Config, Dock as DockConfig, DockDisplay, PinnedApp,
 };
@@ -25,9 +26,7 @@ const HIDE_DELAY_MS: u32 = 400;
 const PIN_REFRESH: Duration = Duration::from_secs(5);
 const MAGNIFY_SECS: f32 = 0.12;
 const SLIDE_SECS: f32 = 0.2;
-const HOP_SECS: f32 = 0.55;
-const HOP_HEIGHT: f32 = 7.0;
-const MAX_HOPS: u32 = 3;
+const JUMP_HEIGHT: f32 = 0.45;
 const MIN_FRAME: Duration = Duration::from_millis(8);
 const DRAG_THRESHOLD: f32 = 5.0;
 const LABEL_HEIGHT: f32 = 34.0;
@@ -149,9 +148,15 @@ fn approach(current: f32, target: f32, step: f32) -> f32 {
     }
 }
 
-// Leaves the ground and lands without a jolt
-fn hop_lift(laps: f32) -> f32 {
-    (PI * laps).sin().powi(2)
+// Squashed and stretched from the ground up, wider when flat, and never above the window
+fn posed(icon: Rect, pose: Pose) -> Rect {
+    let (cx, _) = icon.center();
+    let size = icon.width();
+    let half = size * (1.0 + pose.squash * 0.7) / 2.0;
+    let height = size * (1.0 - pose.squash);
+    let room = (icon.bottom - size * 1.06).max(0.0);
+    let bottom = icon.bottom - pose.lift * (size * JUMP_HEIGHT).min(room);
+    Rect::new(cx - half, bottom - height, cx + half, bottom)
 }
 
 fn smoothstep(t: f32) -> f32 {
@@ -357,19 +362,12 @@ struct Drag {
 struct Hop {
     key: String,
     start: Instant,
-    landed: u32,
+    bounce: Bounce,
 }
 
 impl Hop {
-    fn laps(&self) -> f32 {
-        self.start.elapsed().as_secs_f32() / HOP_SECS
-    }
-
-    // Whether the icon keeps hopping: it only stops on the ground, once the app has a window or after a few hops
-    fn goes_on(&mut self, laps: u32, open: bool) -> bool {
-        let landed = laps > self.landed;
-        self.landed = laps;
-        !landed || (!open && laps < MAX_HOPS)
+    fn secs(&self) -> f32 {
+        self.start.elapsed().as_secs_f32()
     }
 }
 
@@ -820,15 +818,11 @@ impl Dock {
                 Kind::Separator => canvas.fill_rounded_rect(slot.rect, 0.5, palette.separator),
                 Kind::Start => self.draw_start(canvas, slot.rect),
                 Kind::App { .. } if !dragged => {
-                    let lift = match &self.hop {
-                        Some(hop) if hop.key == item.key => {
-                            hop_lift(hop.laps()) * self.metrics.inset.min(HOP_HEIGHT)
-                        }
-                        _ => 0.0,
-                    };
                     let rect = self.sharp(slot.rect);
-                    let rect =
-                        Rect::new(rect.left, rect.top - lift, rect.right, rect.bottom - lift);
+                    let rect = match self.hop.as_ref().filter(|hop| hop.key == item.key) {
+                        Some(hop) => posed(rect, hop.bounce.pose(hop.secs())),
+                        None => rect,
+                    };
                     self.draw_icon(canvas, item, rect, 1.0);
                 }
                 Kind::App { .. } => {}
@@ -860,6 +854,10 @@ impl Dock {
         if let Some((x, y)) = self.hover {
             if let Some(index) = self.hit(layout, x, y) {
                 let item = &self.items[index];
+                // The icon jumps right through where the label sits
+                if self.hop.as_ref().is_some_and(|hop| hop.key == item.key) {
+                    return;
+                }
                 self.draw_label(canvas, &item.name, layout.slots[index].rect, width, palette);
             }
         }
@@ -1025,7 +1023,7 @@ impl Dock {
             let open = items
                 .iter()
                 .any(|i| i.key == hop.key && !i.windows.is_empty());
-            hidden || !hop.goes_on(hop.laps() as u32, open)
+            hidden || !hop.bounce.advance(hop.secs(), open)
         });
         let settled = self.magnify == magnify && self.shown == shown && self.lowered == lowered;
         if settled && self.hop.is_none() {
@@ -1266,7 +1264,7 @@ impl Dock {
         self.hop = Some(Hop {
             key,
             start: Instant::now(),
-            landed: 0,
+            bounce: Bounce::default(),
         });
     }
 
@@ -1446,23 +1444,6 @@ mod tests {
         assert!(!starts_app(pinned, r"c:\apps\discord\tool.exe"));
         assert!(starts_app(r"c:\a.exe", r"c:\a.exe"));
         assert!(!starts_app("", r"c:\a.exe"));
-    }
-
-    #[test]
-    fn hop_lands_when_the_window_is_open() {
-        let hop = || Hop {
-            key: String::new(),
-            start: Instant::now(),
-            landed: 0,
-        };
-        assert!(hop().goes_on(0, true));
-        assert!(!hop().goes_on(1, true));
-        let mut waiting = hop();
-        assert!(waiting.goes_on(1, false));
-        assert!(waiting.goes_on(1, true));
-        assert!(!waiting.goes_on(2, true));
-        assert!(!hop().goes_on(MAX_HOPS, false));
-        assert_eq!((hop_lift(0.0), hop_lift(0.5)), (0.0, 1.0));
     }
 
     #[test]
